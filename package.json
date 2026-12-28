@@ -1,6 +1,6 @@
 {
   "name": "planet-generator",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Procedural planets in one offline browser page",
   "type": "module",
   "license": "MIT",

@@ -30,9 +30,9 @@ export function readBlock(block, x, y, z, size = NOISE_SIZE) {
 
 const NOWHERE = [0, 0, 0], STAGGER = 1.37;
 
-/** The raw cloud number at a direction, as in the shader below. */
+/** The raw cloud number in a direction, at the height of the layer, as in the shader below. */
 export function cloudNumber(block, p, shift = NOWHERE) {
-  const read = (i, by) => readBlock(block, ...p.map((v, k) => v * CLOUD_WAVES[i] + (by ? by[k] * (1 + 0.5 * i) : 0) + shift[k] + STAGGER * i));
+  const read = (i, by) => readBlock(block, ...p.map((v, k) => v * (1 + CLOUD_HEIGHT) * CLOUD_WAVES[i] + (by ? by[k] * (1 + 0.5 * i) : 0) + shift[k] + STAGGER * i));
   const bend = read(0).slice(0, 3).map((v) => v * 0.55);
   let sum = beltOf(p[1]);
   for (let i = 0; i < CLOUD_WAVES.length; i++) sum += WEIGHT[i] * read(i, i > 0 && bend)[3];

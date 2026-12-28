@@ -10,7 +10,7 @@ import { makeStars } from '../src/render/stars.js';
 import { RING_FROM, RING_TO } from '../src/render/rings.js';
 import { lookFrom, FIELD } from '../src/planet/camera.js';
 import { skyTurn } from '../src/planet/sun.js';
-import { dot, normalize, addScaled, tangent, scale } from '../src/core/math.js';
+import { dot, cross, normalize, addScaled, tangent, scale } from '../src/core/math.js';
 
 const S = 200, stage = new Stage(S, S);
 const base = { ...settingsFromSeed('clouds', 'terra'), sea: 100, ring: 0, lights: 0 };
@@ -50,11 +50,16 @@ test('the picture shows clouds where the separate calculation puts them, and non
     for (let i = 0; i < 9000; i++) {
       const p = [...points.subarray(i * 3, i * 3 + 3)];
       if (dot(p, sun) < 0.75) continue;
-      const at = pixelOf(pose, scale(p, 1 + CLOUD_HEIGHT)), number = cloudNumber(block, p, shift) - limit;
-      const more = value(cloudy, at) - value(clear, at);
-      if (number > 0.3) { white++; assert.ok(more > 150, `cloud missing: ${more}`); }
+      const at = pixelOf(pose, scale(p, 1 + CLOUD_HEIGHT));
+      // On ice, clouds are white on white.
+      if (value(clear, at) > 450) continue;
+      // A pixel shows the mean of a small area, so all of that area has to be cloud, or clear.
+      const side = tangent([0.3, 1, 0.2], p), other = cross(p, side);
+      const numbers = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].map(([a, b]) => cloudNumber(block, normalize(addScaled(addScaled(p, side, a * 0.012), other, b * 0.012)), shift) - limit);
+      const more = value(cloudy, at) - value(clear, at), least = Math.min(...numbers), most = Math.max(...numbers);
+      if (least > 0.1) { white++; assert.ok(more > 150, `cloud missing: ${more}`); }
       // The shadow of a cloud nearby may make it a little darker.
-      if (number < -0.25) { open++; assert.ok(more < 110, `cloud too many: ${more}`); }
+      if (most < -0.15) { open++; assert.ok(more < 60, `cloud too many: ${more}`); }
     }
     assert.ok(white > 15 && open > 20, `${white} ${open}`);
   }
