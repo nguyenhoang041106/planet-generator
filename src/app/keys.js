@@ -9,8 +9,9 @@ const MOVES = {
 /**
  * `hold(moves)` gets what is held down each time it changes; `press(key)` gets
  * other keys, by the letter they stand for, and answers true if it used one.
+ * While `busy()` is true no key moves the camera: the guide is open, and scrolls with them.
  */
-export function listenToKeys(window, { hold, press }) {
+export function listenToKeys(window, { hold, press, busy = () => false }) {
   const down = new Set();
   let fast = false;
   const tell = () => {
@@ -30,6 +31,7 @@ export function listenToKeys(window, { hold, press }) {
     if (event.key === 'Shift') { fast = true; tell(); return; }
     if (event.ctrlKey || event.metaKey || event.altKey || taken(event)) return;
     if (MOVES[event.code]) {
+      if (busy()) return;
       event.preventDefault();
       if (!down.has(event.code)) { down.add(event.code); tell(); }
     } else if (!event.repeat && press(event.key.toLowerCase())) event.preventDefault();

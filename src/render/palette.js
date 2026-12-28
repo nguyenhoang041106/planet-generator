@@ -33,6 +33,7 @@ const RING_COLOURS = [[0.72, 0.62, 0.48], [0.62, 0.64, 0.68], [0.7, 0.5, 0.4], [
 export function lookOf(settings) {
   const random = createRandom(hashText(`${settings.seed}/look`));
   const strange = random(), ringTint = random(), ringSeed = random() * 8;
+  const cloudShift = [random() * 8, random() * 8, random() * 8];
   const [rock, sand] = STONE[settings.kind];
   return {
     air: airOf(settings, strange),
@@ -43,7 +44,7 @@ export function lookOf(settings) {
     rock: colour(rock), sand: colour(sand),
     shift: [settings.temp / 100, settings.wet / 100],
     lights: settings.lights / 100,
-    cloud: settings.cloud / 100, cloudColour: CLOUD_COLOUR[settings.kind] ?? [0.92, 0.93, 0.95],
+    cloud: settings.cloud / 100, cloudShift, cloudColour: CLOUD_COLOUR[settings.kind] ?? [0.92, 0.93, 0.95],
     ring: settings.ring / 100, ringColour: RING_COLOURS[Math.floor(ringTint * 4)], ringSeed,
     seed: settings.seed,
     exposure: 1,

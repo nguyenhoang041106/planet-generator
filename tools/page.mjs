@@ -33,7 +33,12 @@ export async function openPage({ width = 480, height = 320, ratio = 1, hash = ''
         if (!gl) { gl = openGL(width * 2, height * 2); gl.canvas = this; }
         return gl;
       };
-      prototype.setPointerCapture = () => {};
+      prototype.toBlob = function toBlob(done, type) { const file = new window.Blob([], { type }); setImmediate(() => done(file)); };
+      // jsdom knows the element, but not how to open it.
+      const { prototype: dialog } = window.HTMLDialogElement;
+      dialog.showModal = function showModal() { this.setAttribute('open', ''); };
+      dialog.close = function close() { this.removeAttribute('open'); this.dispatchEvent(new window.Event('close')); };
+      window.Element.prototype.setPointerCapture = () => {};
       window.URL.createObjectURL = (blob) => { live.add(blob); return `blob:${live.size}`; };
       window.URL.revokeObjectURL = () => {};
       window.Blob = class { constructor(parts, options) { this.parts = parts; this.type = options?.type; } };

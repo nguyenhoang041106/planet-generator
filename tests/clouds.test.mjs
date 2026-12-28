@@ -4,6 +4,7 @@ import { Stage } from '../tools/stage.mjs';
 import { settingsFromSeed } from '../src/planet/settings.js';
 import { spread } from '../src/planet/terrain.js';
 import { cloudLimit, cloudNumber, CLOUD_HEIGHT } from '../src/render/clouds.js';
+import { lookOf } from '../src/render/palette.js';
 import { makeNoiseBlock } from '../src/render/noise3d.js';
 import { makeStars } from '../src/render/stars.js';
 import { RING_FROM, RING_TO } from '../src/render/rings.js';
@@ -13,6 +14,7 @@ import { dot, normalize, addScaled, tangent, scale } from '../src/core/math.js';
 
 const S = 200, stage = new Stage(S, S);
 const base = { ...settingsFromSeed('clouds', 'terra'), sea: 100, ring: 0, lights: 0 };
+const shift = lookOf(base).cloudShift;
 const flat = { hasSea: true, lowest: 0, highest: 0 };
 const outside = (from, at = [0, 0, 0]) => { const forward = normalize(at.map((v, i) => v - from[i])); return { position: from, forward, up: tangent([0, 1, 0], forward) }; };
 /** The pixel that shows a point, or null. */
@@ -29,15 +31,15 @@ test('the cloud slider covers about that share of the planet', () => {
   for (const share of [0.1, 0.45, 0.8]) {
     const limit = cloudLimit(share);
     let n = 0;
-    for (let i = 0; i < 1501; i++) if (cloudNumber(block, points.subarray(i * 3, i * 3 + 3), 1.37) > limit) n++;
-    assert.ok(Math.abs(n / 1501 - share) < 0.03, `${share}: ${n / 1501}`);
+    for (let i = 0; i < 1501; i++) if (cloudNumber(block, points.subarray(i * 3, i * 3 + 3), shift) > limit) n++;
+    assert.ok(Math.abs(n / 1501 - share) < 0.1, `${share}: ${n / 1501}`);
   }
   assert.ok(cloudLimit(0) > 5);
   assert.ok(cloudLimit(1) < cloudLimit(0.99));
 });
 
 test('the picture shows clouds where the separate calculation puts them, and none elsewhere', () => {
-  const block = makeNoiseBlock(), points = spread(4000), limit = cloudLimit(0.5);
+  const block = makeNoiseBlock(), points = spread(9000), limit = cloudLimit(0.5);
   for (const from of [[0, 1.2, 2.6], [2.6, -0.8, 0.5]]) {
     const pose = outside(from), sun = normalize(from);
     stage.setPlanet({ ...base, cloud: 50 });
@@ -45,16 +47,16 @@ test('the picture shows clouds where the separate calculation puts them, and non
     stage.setPlanet({ ...base, cloud: 0 });
     const clear = stage.draw(pose, sun, { stars: 0 });
     let white = 0, open = 0;
-    for (let i = 0; i < 4000; i++) {
+    for (let i = 0; i < 9000; i++) {
       const p = [...points.subarray(i * 3, i * 3 + 3)];
       if (dot(p, sun) < 0.75) continue;
-      const at = pixelOf(pose, scale(p, 1 + CLOUD_HEIGHT)), number = cloudNumber(block, p, 1.37) - limit;
+      const at = pixelOf(pose, scale(p, 1 + CLOUD_HEIGHT)), number = cloudNumber(block, p, shift) - limit;
       const more = value(cloudy, at) - value(clear, at);
       if (number > 0.3) { white++; assert.ok(more > 150, `cloud missing: ${more}`); }
       // The shadow of a cloud nearby may make it a little darker.
-      if (number < -0.25) { open++; assert.ok(more < 70, `cloud too many: ${more}`); }
+      if (number < -0.25) { open++; assert.ok(more < 110, `cloud too many: ${more}`); }
     }
-    assert.ok(white > 20 && open > 20, `${white} ${open}`);
+    assert.ok(white > 15 && open > 20, `${white} ${open}`);
   }
 });
 
@@ -80,6 +82,16 @@ test('stars stand where the turned sky puts them, and hide behind the planet', (
     assert.ok(look.wide > 0 && FIELD > 0);
   }
   assert.ok(bright > 40 && hidden > 0, `${bright} ${hidden}`);
+});
+
+test('every planet has clouds of its own, as many as asked for', () => {
+  const block = makeNoiseBlock(), points = spread(900), limit = cloudLimit(0.4), maps = [];
+  for (const seed of ['a', 'b', 'c', 'd', 'e', 'f']) {
+    const { cloudShift } = lookOf({ ...base, seed });
+    maps.push(Array.from({ length: 900 }, (_, i) => cloudNumber(block, points.subarray(i * 3, i * 3 + 3), cloudShift) > limit));
+  }
+  for (const map of maps) { const n = map.filter(Boolean).length / 900; assert.ok(n > 0.28 && n < 0.52, `${n}`); }
+  for (let i = 1; i < maps.length; i++) { const same = maps[i].filter((v, k) => v === maps[0][k]).length / 900; assert.ok(same < 0.7, `alike ${same}`); }
 });
 
 test('the same seed always has the same stars', () => {

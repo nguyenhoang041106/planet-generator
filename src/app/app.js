@@ -37,6 +37,8 @@ export class App {
     this.running = false; // Whether the time of day moves on.
     this.last = null; this.clock = 0;
     this.onMode = () => {};
+    this.onLost = () => {};
+    this.waiting = null; // Who asked for a picture as a file.
     this.show(settings);
     this.listen();
   }
@@ -58,11 +60,12 @@ export class App {
       zoom: (factor) => (this.mode === 'orbit' ? this.orbit.zoom(factor) : flying((flight) => flight.shift(1 / factor))),
       spin: (angle) => { if (this.mode === 'orbit') this.orbit.spin(angle); },
     });
-    this.canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); this.lost = true; });
+    this.canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); this.lost = true; this.onLost(true); });
     this.canvas.addEventListener('webglcontextrestored', () => {
       this.start();
       this.world.forget();
       this.lost = false;
+      this.onLost(false);
     });
   }
 
@@ -81,6 +84,9 @@ export class App {
     this.mode = mode;
     this.onMode(mode);
   }
+
+  /** Gives the next picture as a PNG file, drawn as sharp as it gets. `done` gets the file, or null. */
+  snap(done) { this.waiting = done; }
 
   /** Lets go of every key, as when the window loses the keyboard. */
   letGo() { this.hold = {}; }
@@ -117,7 +123,7 @@ export class App {
     const ratio = Math.min(2, this.page.ratio());
     const outWidth = Math.max(1, Math.round(canvas.clientWidth * ratio)), outHeight = Math.max(1, Math.round(canvas.clientHeight * ratio));
     if (canvas.width !== outWidth || canvas.height !== outHeight) { canvas.width = outWidth; canvas.height = outHeight; }
-    const { part, steps, cell } = sharpness.at(outWidth, outHeight);
+    const { part, steps, cell } = sharpness.at(outWidth, outHeight, this.waiting !== null);
     const width = Math.max(1, Math.round(outWidth * part)), height = Math.max(1, Math.round(outHeight * part));
 
     this.move(dt);
@@ -135,8 +141,14 @@ export class App {
     if (this.painted !== settings) { this.painted = settings; this.look = lookOf(settings); }
     this.renderer.draw({
       look, patches, sun: this.sun, skyTurn: skyTurn(this.hour), planet: this.look, time: this.clock, steps,
-      width, height, outWidth, outHeight, dot: Math.max(1, height / 900),
+      width, height, outWidth, outHeight, dot: Math.max(0.7, height / 900),
     });
+    if (this.waiting) {
+      // Asked right after drawing: later the browser may already have cleared the picture.
+      const done = this.waiting;
+      this.waiting = null;
+      canvas.toBlob(done, 'image/png');
+    }
   }
 
   /** The place below the middle of the picture when looking from outside, or below the camera when flying. */

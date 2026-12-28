@@ -36,8 +36,9 @@ export class Sharpness {
     } else this.calm = 0;
   }
 
-  at(width, height) {
-    const { part, steps, cell } = LEVELS[this.fixed ?? this.level];
+  /** How to draw a canvas of this size. `best` is for a picture to keep. */
+  at(width, height, best = false) {
+    const { part, steps, cell } = LEVELS[best ? LEVELS.length - 1 : this.fixed ?? this.level];
     return { part: Math.min(part, Math.sqrt(MOST / (width * height))), steps, cell };
   }
 }

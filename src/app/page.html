@@ -4,13 +4,171 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:">
+<meta name="theme-color" content="#0b0e13">
 <title>Planet generator</title>
 <style>
 /* STYLE */
 </style>
 </head>
 <body>
-<canvas id="planet"></canvas>
+<main id="view">
+  <canvas id="planet" role="img" aria-label="The planet"></canvas>
+
+  <header id="readout">
+    <h1 id="name"></h1>
+    <p id="kind"></p>
+    <dl>
+      <div><dt>Below you</dt><dd id="place"></dd></div>
+      <div id="position-row"><dt>Position</dt><dd id="position"></dd></div>
+      <div><dt>Height</dt><dd id="altitude"></dd></div>
+      <div><dt>Local time</dt><dd id="clock"></dd></div>
+      <div id="warmth-row"><dt>Air</dt><dd id="warmth"></dd></div>
+      <div id="speed-row" hidden><dt>Speed</dt><dd id="speed"></dd></div>
+    </dl>
+  </header>
+
+  <div id="corner">
+    <button id="open-guide" type="button">Guide</button>
+    <button id="toggle-panel" type="button" aria-controls="panel" aria-expanded="true">Hide controls</button>
+  </div>
+
+  <p id="hint" hidden></p>
+  <p id="toast" role="status"></p>
+
+  <div id="pad">
+    <div id="stick" role="application" aria-label="Stick: drag to fly"><i></i></div>
+    <div id="lift">
+      <button id="rise" type="button">Up</button>
+      <button id="sink" type="button">Down</button>
+    </div>
+  </div>
+
+  <footer id="bar">
+    <div id="modes" role="group" aria-label="Camera">
+      <button type="button" data-mode="orbit" aria-pressed="true">Orbit</button>
+      <button type="button" data-mode="fly" aria-pressed="false">Fly</button>
+      <button type="button" data-mode="tour" aria-pressed="false">Tour</button>
+    </div>
+    <div id="day">
+      <button id="play" type="button" aria-pressed="false">Play day</button>
+      <input id="hour" type="range" min="0" max="23.95" step="0.05" aria-label="Time of day at the place in view">
+    </div>
+  </footer>
+  <button id="show-all" type="button" hidden>Show buttons</button>
+</main>
+
+<aside id="panel" aria-label="Controls">
+  <section>
+    <form id="seed-form">
+      <label for="seed">Seed or share code</label>
+      <div class="pair">
+        <input id="seed" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+        <button type="submit">Go</button>
+      </div>
+    </form>
+    <div class="pair">
+      <button id="new" class="main" type="button">New planet</button>
+      <button id="back" type="button" disabled>Back</button>
+    </div>
+    <label class="line" for="keep">Each new planet
+      <select id="keep">
+        <option value="any">is a surprise</option>
+        <option value="kind">is the same kind</option>
+        <option value="all">keeps my sliders</option>
+      </select>
+    </label>
+  </section>
+
+  <section>
+    <h2 id="kinds-title">Kind</h2>
+    <div id="kinds" role="group" aria-labelledby="kinds-title"></div>
+  </section>
+
+  <div id="sliders"></div>
+  <section><button id="reset" type="button" disabled>Undo my slider changes</button></section>
+
+  <section>
+    <h2>Share</h2>
+    <div class="pair">
+      <button id="copy" type="button">Copy share code</button>
+      <button id="copy-link" type="button">Copy link</button>
+    </div>
+    <input id="code" type="text" readonly aria-label="Share code of this planet">
+    <button id="save" type="button">Save picture</button>
+  </section>
+
+  <section>
+    <h2>View</h2>
+    <label class="line" for="quality">Picture quality
+      <select id="quality">
+        <option value="">Automatic</option>
+        <option value="0">Low</option>
+        <option value="1">Medium</option>
+        <option value="2">High</option>
+        <option value="3">Highest</option>
+      </select>
+    </label>
+    <div class="pair">
+      <button id="north" type="button">North up</button>
+      <button id="hide-all" type="button">Hide buttons</button>
+    </div>
+  </section>
+</aside>
+
+<dialog id="guide" aria-labelledby="guide-title">
+  <div id="guide-body">
+    <h2 id="guide-title">How it works</h2>
+    <p>Every planet comes from its <b>seed</b>, a short text. The same seed always gives the same planet, on any computer. Nothing is downloaded or sent anywhere.</p>
+
+    <h3>Looking from space</h3>
+    <ul>
+      <li>Drag to turn the planet. Scroll or pinch to come closer, down to the ground.</li>
+      <li>Drag with the right mouse button to tilt and spin the view. On a touch screen, twist and slide with two fingers.</li>
+    </ul>
+
+    <h3>Flying</h3>
+    <ul>
+      <li><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> to fly, <kbd>E</kbd> and <kbd>Q</kbd> to rise and sink, <kbd>Shift</kbd> to go faster.</li>
+      <li>Drag, or use the arrow keys, to look round. Scroll to change speed. The higher you are, the faster you go.</li>
+      <li>On a touch screen, use the stick and the two buttons, and drag anywhere else to look.</li>
+      <li><b>Tour</b> flies by itself along coasts and mountains. Take over at any time by dragging or pressing a key.</li>
+    </ul>
+
+    <h3>Changing the planet</h3>
+    <ul>
+      <li>The seed picks a kind and sets every slider. Move a slider and the planet changes with it. The arrow beside a slider puts it back.</li>
+      <li>The sliders under “Land” build new ground, which may take a moment. Those under “Climate” and “Sky” work at once.</li>
+      <li>“Local time” is the time at the place in the middle of the picture. Move the slider at the bottom for sunrise or night.</li>
+    </ul>
+
+    <h3>Sharing</h3>
+    <ul>
+      <li>The share code is the seed plus the sliders you moved. Anyone with this page can paste it into the seed box and get the same planet.</li>
+      <li>The address of the page changes with the planet, so a reload or a bookmark brings it back.</li>
+    </ul>
+
+    <h3>Keys</h3>
+    <dl id="keys">
+      <div><dt><kbd>O</kbd> <kbd>F</kbd> <kbd>T</kbd></dt><dd>Orbit, fly, tour</dd></div>
+      <div><dt><kbd>N</kbd></dt><dd>New planet</dd></div>
+      <div><dt><kbd>B</kbd></dt><dd>Back one step</dd></div>
+      <div><dt><kbd>P</kbd></dt><dd>Play or pause the day</dd></div>
+      <div><dt><kbd>R</kbd></dt><dd>North up</dd></div>
+      <div><dt><kbd>I</kbd></dt><dd>Save a picture</dd></div>
+      <div><dt><kbd>M</kbd></dt><dd>Show or hide the controls</dd></div>
+      <div><dt><kbd>H</kbd></dt><dd>Show or hide everything</dd></div>
+      <div><dt><kbd>G</kbd></dt><dd>This guide</dd></div>
+    </dl>
+  </div>
+  <button id="close-guide" type="button">Close</button>
+</dialog>
+
+<div id="trouble" role="alert" hidden>
+  <h2 id="trouble-title"></h2>
+  <p id="trouble-text"></p>
+  <button id="reload" type="button">Reload the page</button>
+</div>
+
 <script type="text/plain" id="worker">/* WORKER */</script>
 <script>/* CODE */</script>
 </body>

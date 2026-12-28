@@ -283,6 +283,7 @@ void main() {
   bool open = far > 1e8;
   vec2 air = ball(uEye, d, AIR_TOP);
   bool inside = air.x < 0.0 && air.y > 0.0, crosses = air.y > 0.0;
+  vec3 points = open ? light : vec3(0.0);
   if (open && uStars > 0.0) light += milkyWay(d);
 
   // The ring lies outside the air, so it is either behind all of it or in front.
@@ -342,7 +343,8 @@ void main() {
   }
   if (ringFirst) light = mix(light, ring.rgb, ring.w);
   vec3 shown = film(light);
-  colour = vec4(shown, dot(shown, vec3(0.3, 0.59, 0.11)));
+  // The last value finds edges, and stars are none: smoothing would tear them into crosses.
+  colour = vec4(shown, dot(open ? film(max(light - points, 0.0)) : shown, vec3(0.3, 0.59, 0.11)));
 }`;
 
 // Edges: where brightness jumps, the picture is blurred a little along the edge.

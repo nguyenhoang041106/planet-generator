@@ -4,14 +4,330 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:">
+<meta name="theme-color" content="#0b0e13">
 <title>Planet generator</title>
 <style>
-html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-#planet { display: block; width: 100%; height: 100%; touch-action: none; }
+:root {
+  --ink: #0b0e13; --panel: #11151c; --raised: #1b212b; --line: #2b3340;
+  --text: #e8ebf0; --soft: #a3adbb; --sun: #ffc46b; --size: 36px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
+body {
+  display: grid; grid-template-columns: minmax(0, 1fr) 320px; grid-template-rows: minmax(0, 1fr);
+  background: #000; color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+body.closed { grid-template-columns: minmax(0, 1fr); }
+body.closed #panel { display: none; }
+
+button, input, select { font: inherit; color: inherit; }
+button {
+  min-height: var(--size); padding: 0 14px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--raised); white-space: nowrap; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none;
+}
+button:hover:not(:disabled) { border-color: var(--soft); }
+button:disabled { opacity: 0.45; cursor: default; }
+button[aria-pressed="true"], button.main { background: var(--sun); border-color: var(--sun); color: #1d1404; }
+:focus-visible { outline: 2px solid var(--sun); outline-offset: 2px; }
+input[type="text"], select {
+  width: 100%; min-width: 0; min-height: var(--size); padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--ink);
+}
+input[type="range"] { width: 100%; min-width: 0; height: 24px; margin: 0; accent-color: var(--sun); cursor: pointer; touch-action: pan-y; }
+
+/* The planet and what lies on it. */
+#view { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+#planet { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#planet:active { cursor: grabbing; }
+#readout {
+  position: absolute; top: max(16px, env(safe-area-inset-top)); left: max(18px, env(safe-area-inset-left));
+  max-width: calc(100% - 250px); pointer-events: none; text-shadow: 0 1px 3px #000, 0 0 12px #000a;
+}
+#readout h1 { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 600; overflow-wrap: anywhere; }
+#kind { margin: 2px 0 10px; color: var(--sun); }
+#readout dl { margin: 0; font-variant-numeric: tabular-nums; }
+#readout dl div { display: flex; gap: 8px; }
+#readout dt { width: 74px; flex: none; color: #c3cad4; }
+#readout dd { margin: 0; white-space: nowrap; }
+#corner { position: absolute; top: max(14px, env(safe-area-inset-top)); right: 14px; display: flex; gap: 8px; }
+#corner button, #bar button, #pad button, #show-all { background: #11151ce0; }
+#corner button { padding: 0 12px; }
+#hint, #toast {
+  position: absolute; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); margin: 0;
+  padding: 8px 14px; border-radius: 8px; background: #11151ce6; text-align: center; pointer-events: none;
+}
+#hint { bottom: 84px; }
+#toast { top: 64px; opacity: 0; transition: opacity 0.2s; }
+#toast.on { opacity: 1; }
+
+#bar {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: max(16px, env(safe-area-inset-bottom));
+  display: flex; gap: 14px; align-items: center; width: min(620px, calc(100% - 28px));
+  padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: #11151ce0;
+}
+#modes { display: flex; gap: 4px; }
+#modes button { border-color: transparent; background: none; }
+#bar #modes button[aria-pressed="true"], #bar #play[aria-pressed="true"] { background: var(--sun); }
+#day { display: flex; flex: 1; gap: 12px; align-items: center; min-width: 0; padding-right: 8px; }
+#play { width: 92px; padding: 0; flex: none; }
+#show-all { position: absolute; right: 14px; bottom: max(14px, env(safe-area-inset-bottom)); opacity: 0.55; }
+body.bare #readout, body.bare #corner, body.bare #bar, body.bare #hint, body.bare #pad, body.bare #panel { display: none; }
+body.bare { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+
+/* Stick and buttons for flying by touch. */
+#pad { display: none; }
+#stick { width: 116px; height: 116px; border: 1px solid #ffffff55; border-radius: 50%; background: #11151c80; touch-action: none; pointer-events: auto; }
+#stick i { display: block; width: 48px; height: 48px; margin: 33px; border-radius: 50%; background: #ffffffb0; pointer-events: none; }
+#lift { display: grid; gap: 10px; align-content: end; pointer-events: auto; }
+#lift button { width: 72px; min-height: 52px; touch-action: none; }
+
+/* The controls. */
+#panel { overflow-y: auto; overscroll-behavior: contain; padding: 4px 16px max(20px, env(safe-area-inset-bottom)); border-left: 1px solid var(--line); background: var(--panel); }
+#panel section, #panel details { padding: 14px 0; border-bottom: 1px solid var(--line); }
+#panel section:last-child { border-bottom: 0; }
+#panel h2, #panel summary { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+#panel summary { margin: 0; min-height: 24px; cursor: pointer; }
+#panel form label { display: block; margin-bottom: 6px; font-weight: 600; }
+.pair { display: flex; gap: 8px; margin-bottom: 10px; }
+.pair > * { flex: 1 1 0; min-width: 0; padding: 0 8px; }
+.pair > input { flex: 1 1 auto; padding: 0 10px; }
+#seed-form .pair button { flex: 0 0 56px; }
+#new { flex: 2 1 0; font-weight: 600; }
+.line { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--soft); }
+.line select { width: 164px; flex: none; color: var(--text); }
+#quality { margin-bottom: 10px; }
+#kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+#kinds button { min-height: 32px; padding: 0 11px; border-radius: 16px; }
+.slider { display: flex; flex-wrap: wrap; align-items: center; margin-top: 10px; column-gap: 6px; }
+.slider label { flex: 1; }
+.slider output { font-variant-numeric: tabular-nums; color: var(--soft); }
+.slider.moved output { color: var(--sun); }
+.slider input, .slider small { flex: 0 0 100%; }
+.slider button { min-height: 24px; width: 28px; padding: 0; border: 0; background: none; font-size: 16px; line-height: 1; color: var(--sun); visibility: hidden; }
+.slider.moved button { visibility: visible; }
+.slider small { color: var(--soft); font-size: 12px; }
+#reset, #save { width: 100%; }
+#code { margin-bottom: 10px; font-size: 12px; color: var(--soft); }
+
+/* The guide and messages. */
+#guide { width: min(620px, calc(100% - 32px)); max-height: min(760px, calc(100% - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); overflow: hidden; }
+#guide[open] { display: flex; flex-direction: column; }
+#guide::backdrop { background: #000a; }
+#guide-body { overflow-y: auto; padding: 20px 24px 4px; min-height: 0; }
+#guide h2 { margin: 0; font-size: 20px; }
+#guide h3 { margin: 18px 0 4px; font-size: 15px; }
+#guide ul { margin: 0; padding-left: 20px; }
+#guide li { margin: 4px 0; }
+#close-guide { margin: 14px 24px 18px; flex: none; }
+#keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 20px; margin: 6px 0 0; }
+#keys div { display: flex; gap: 10px; }
+#keys dt { width: 88px; flex: none; }
+#keys dd { margin: 0; }
+kbd { display: inline-block; min-width: 22px; padding: 0 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--ink); font: 12px/20px system-ui, sans-serif; text-align: center; }
+#trouble { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; background: var(--ink); text-align: center; }
+#trouble h2 { margin: 0; font-size: 20px; }
+#trouble p { margin: 0; max-width: 52ch; color: var(--soft); overflow-wrap: anywhere; }
+
+@media (pointer: coarse) {
+  :root { --size: 44px; }
+  body { -webkit-text-size-adjust: 100%; }
+  input[type="text"], select { font-size: 16px; } /* Smaller, and iPhones zoom in on the box. */
+  input[type="range"] { height: 34px; }
+  #kinds button { min-height: 40px; border-radius: 20px; }
+  .slider button { width: 44px; min-height: 34px; }
+  .fly #pad { display: flex; justify-content: space-between; position: absolute; left: 18px; right: 18px; bottom: calc(86px + env(safe-area-inset-bottom)); pointer-events: none; }
+  .fly #hint { bottom: auto; top: 120px; }
+}
+
+/* Phones held upright: the controls come up from below. Also while a keyboard on the screen leaves little height. */
+@media (max-width: 480px), (max-width: 760px) and (orientation: portrait) {
+  body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 52%); }
+  body.closed { grid-template-rows: minmax(0, 1fr); }
+  #panel { border-left: 0; border-top: 1px solid var(--line); }
+  #readout { top: max(12px, env(safe-area-inset-top)); left: 14px; max-width: calc(100% - 28px); }
+  #readout h1 { font-size: 17px; max-width: calc(100vw - 230px); }
+  #kind { margin-bottom: 6px; }
+  #readout dl { font-size: 13px; }
+  #corner { top: max(10px, env(safe-area-inset-top)); right: 10px; }
+  #bar { flex-direction: column; align-items: stretch; gap: 6px; }
+  #modes button { flex: 1; }
+  .fly #pad { bottom: calc(132px + env(safe-area-inset-bottom)); }
+  #hint { bottom: 136px; }
+  /* With the controls open there is only room for the planet and the main buttons. */
+  body:not(.closed) #readout dl, body:not(.closed) #day, body:not(.closed) #hint { display: none; }
+  body:not(.closed) #pad { display: none; }
+}
+/* Phones held sideways. */
+@media (max-height: 480px) and (min-width: 481px) {
+  body { grid-template-columns: minmax(0, 1fr) 280px; }
+  #readout dl { font-size: 12px; }
+  #readout h1 { font-size: 17px; }
+  #kind { margin-bottom: 4px; }
+  .fly #position-row, .fly #warmth-row { display: none; } /* The stick needs the room. */
+}
+@media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
 </style>
 </head>
 <body>
-<canvas id="planet"></canvas>
+<main id="view">
+  <canvas id="planet" role="img" aria-label="The planet"></canvas>
+
+  <header id="readout">
+    <h1 id="name"></h1>
+    <p id="kind"></p>
+    <dl>
+      <div><dt>Below you</dt><dd id="place"></dd></div>
+      <div id="position-row"><dt>Position</dt><dd id="position"></dd></div>
+      <div><dt>Height</dt><dd id="altitude"></dd></div>
+      <div><dt>Local time</dt><dd id="clock"></dd></div>
+      <div id="warmth-row"><dt>Air</dt><dd id="warmth"></dd></div>
+      <div id="speed-row" hidden><dt>Speed</dt><dd id="speed"></dd></div>
+    </dl>
+  </header>
+
+  <div id="corner">
+    <button id="open-guide" type="button">Guide</button>
+    <button id="toggle-panel" type="button" aria-controls="panel" aria-expanded="true">Hide controls</button>
+  </div>
+
+  <p id="hint" hidden></p>
+  <p id="toast" role="status"></p>
+
+  <div id="pad">
+    <div id="stick" role="application" aria-label="Stick: drag to fly"><i></i></div>
+    <div id="lift">
+      <button id="rise" type="button">Up</button>
+      <button id="sink" type="button">Down</button>
+    </div>
+  </div>
+
+  <footer id="bar">
+    <div id="modes" role="group" aria-label="Camera">
+      <button type="button" data-mode="orbit" aria-pressed="true">Orbit</button>
+      <button type="button" data-mode="fly" aria-pressed="false">Fly</button>
+      <button type="button" data-mode="tour" aria-pressed="false">Tour</button>
+    </div>
+    <div id="day">
+      <button id="play" type="button" aria-pressed="false">Play day</button>
+      <input id="hour" type="range" min="0" max="23.95" step="0.05" aria-label="Time of day at the place in view">
+    </div>
+  </footer>
+  <button id="show-all" type="button" hidden>Show buttons</button>
+</main>
+
+<aside id="panel" aria-label="Controls">
+  <section>
+    <form id="seed-form">
+      <label for="seed">Seed or share code</label>
+      <div class="pair">
+        <input id="seed" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
+        <button type="submit">Go</button>
+      </div>
+    </form>
+    <div class="pair">
+      <button id="new" class="main" type="button">New planet</button>
+      <button id="back" type="button" disabled>Back</button>
+    </div>
+    <label class="line" for="keep">Each new planet
+      <select id="keep">
+        <option value="any">is a surprise</option>
+        <option value="kind">is the same kind</option>
+        <option value="all">keeps my sliders</option>
+      </select>
+    </label>
+  </section>
+
+  <section>
+    <h2 id="kinds-title">Kind</h2>
+    <div id="kinds" role="group" aria-labelledby="kinds-title"></div>
+  </section>
+
+  <div id="sliders"></div>
+  <section><button id="reset" type="button" disabled>Undo my slider changes</button></section>
+
+  <section>
+    <h2>Share</h2>
+    <div class="pair">
+      <button id="copy" type="button">Copy share code</button>
+      <button id="copy-link" type="button">Copy link</button>
+    </div>
+    <input id="code" type="text" readonly aria-label="Share code of this planet">
+    <button id="save" type="button">Save picture</button>
+  </section>
+
+  <section>
+    <h2>View</h2>
+    <label class="line" for="quality">Picture quality
+      <select id="quality">
+        <option value="">Automatic</option>
+        <option value="0">Low</option>
+        <option value="1">Medium</option>
+        <option value="2">High</option>
+        <option value="3">Highest</option>
+      </select>
+    </label>
+    <div class="pair">
+      <button id="north" type="button">North up</button>
+      <button id="hide-all" type="button">Hide buttons</button>
+    </div>
+  </section>
+</aside>
+
+<dialog id="guide" aria-labelledby="guide-title">
+  <div id="guide-body">
+    <h2 id="guide-title">How it works</h2>
+    <p>Every planet comes from its <b>seed</b>, a short text. The same seed always gives the same planet, on any computer. Nothing is downloaded or sent anywhere.</p>
+
+    <h3>Looking from space</h3>
+    <ul>
+      <li>Drag to turn the planet. Scroll or pinch to come closer, down to the ground.</li>
+      <li>Drag with the right mouse button to tilt and spin the view. On a touch screen, twist and slide with two fingers.</li>
+    </ul>
+
+    <h3>Flying</h3>
+    <ul>
+      <li><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> to fly, <kbd>E</kbd> and <kbd>Q</kbd> to rise and sink, <kbd>Shift</kbd> to go faster.</li>
+      <li>Drag, or use the arrow keys, to look round. Scroll to change speed. The higher you are, the faster you go.</li>
+      <li>On a touch screen, use the stick and the two buttons, and drag anywhere else to look.</li>
+      <li><b>Tour</b> flies by itself along coasts and mountains. Take over at any time by dragging or pressing a key.</li>
+    </ul>
+
+    <h3>Changing the planet</h3>
+    <ul>
+      <li>The seed picks a kind and sets every slider. Move a slider and the planet changes with it. The arrow beside a slider puts it back.</li>
+      <li>The sliders under “Land” build new ground, which may take a moment. Those under “Climate” and “Sky” work at once.</li>
+      <li>“Local time” is the time at the place in the middle of the picture. Move the slider at the bottom for sunrise or night.</li>
+    </ul>
+
+    <h3>Sharing</h3>
+    <ul>
+      <li>The share code is the seed plus the sliders you moved. Anyone with this page can paste it into the seed box and get the same planet.</li>
+      <li>The address of the page changes with the planet, so a reload or a bookmark brings it back.</li>
+    </ul>
+
+    <h3>Keys</h3>
+    <dl id="keys">
+      <div><dt><kbd>O</kbd> <kbd>F</kbd> <kbd>T</kbd></dt><dd>Orbit, fly, tour</dd></div>
+      <div><dt><kbd>N</kbd></dt><dd>New planet</dd></div>
+      <div><dt><kbd>B</kbd></dt><dd>Back one step</dd></div>
+      <div><dt><kbd>P</kbd></dt><dd>Play or pause the day</dd></div>
+      <div><dt><kbd>R</kbd></dt><dd>North up</dd></div>
+      <div><dt><kbd>I</kbd></dt><dd>Save a picture</dd></div>
+      <div><dt><kbd>M</kbd></dt><dd>Show or hide the controls</dd></div>
+      <div><dt><kbd>H</kbd></dt><dd>Show or hide everything</dd></div>
+      <div><dt><kbd>G</kbd></dt><dd>This guide</dd></div>
+    </dl>
+  </div>
+  <button id="close-guide" type="button">Close</button>
+</dialog>
+
+<div id="trouble" role="alert" hidden>
+  <h2 id="trouble-title"></h2>
+  <p id="trouble-text"></p>
+  <button id="reload" type="button">Reload the page</button>
+</div>
+
 <script type="text/plain" id="worker">'use strict';
 // src/core/random.js
 const module1 = (() => {
@@ -2403,7 +2719,7 @@ const CLOUD_HEIGHT = 0.0115;
 const CLOUD_WAVES = [2.3, 5.9, 14, 39, 118, 460, 1900];
 const WEIGHT = [0.3, 0.32, 0.27, 0.19, 0.12, 0.07, 0.05];
 /** Clouds build up where it rains: round the equator and at 50 degrees. */
-const beltOf = (y) => { const s = y * y; return 0.1 - 1.3 * s + 2.35 * s * s - 1.1 * s * s * s; };
+const beltOf = (y) => { const s = y * y; return 0.06 - 0.8 * s + 1.45 * s * s - 0.7 * s * s * s; };
 
 /** Reads the block between its points, as the graphics card does. */
 function readBlock(block, x, y, z, size = NOISE_SIZE) {
@@ -2420,9 +2736,11 @@ function readBlock(block, x, y, z, size = NOISE_SIZE) {
   return out;
 }
 
+const NOWHERE = [0, 0, 0], STAGGER = 1.37;
+
 /** The raw cloud number at a direction, as in the shader below. */
-function cloudNumber(block, p, move = 0) {
-  const read = (i, by) => readBlock(block, ...p.map((v, k) => v * CLOUD_WAVES[i] + (by ? by[k] * (1 + 0.5 * i) : 0) + move * i));
+function cloudNumber(block, p, shift = NOWHERE) {
+  const read = (i, by) => readBlock(block, ...p.map((v, k) => v * CLOUD_WAVES[i] + (by ? by[k] * (1 + 0.5 * i) : 0) + shift[k] + STAGGER * i));
   const bend = read(0).slice(0, 3).map((v) => v * 0.55);
   let sum = beltOf(p[1]);
   for (let i = 0; i < CLOUD_WAVES.length; i++) sum += WEIGHT[i] * read(i, i > 0 && bend)[3];
@@ -2434,17 +2752,17 @@ let levels = null;
 function cloudLimit(share) {
   if (!levels) {
     const block = makeNoiseBlock(), points = spread(2500);
-    levels = Float64Array.from({ length: 2500 }, (_, i) => cloudNumber(block, points.subarray(i * 3, i * 3 + 3), 1.37)).sort();
+    levels = Float64Array.from({ length: 2500 }, (_, i) => cloudNumber(block, points.subarray(i * 3, i * 3 + 3))).sort();
   }
   if (share <= 0) return 9;
   const at = clamp(1 - share, 0, 1) * (levels.length - 1), i = Math.floor(at);
   return mix(levels[i], levels[Math.min(i + 1, levels.length - 1)], at - i) - (share >= 1 ? 0.3 : 0);
 }
 
-/** The eye in the noise block for each size of wave. The clouds drift and slowly change shape. */
-const cloudOrigins = (eye, time) => CLOUD_WAVES.flatMap((f, i) => {
+/** The eye in the noise block for each size of wave. `shift` differs from planet to planet. The clouds drift and slowly change shape. */
+const cloudOrigins = (eye, time, shift = NOWHERE) => CLOUD_WAVES.flatMap((f, i) => {
   const drift = time * (0.0016 + 0.0011 * i);
-  return noiseOrigin(eye, f).map((v, k) => (v + drift * [1, 0.35, 0.6][k] + 1.37 * i) % NOISE_PERIOD);
+  return noiseOrigin(eye, f).map((v, k) => (v + drift * [1, 0.35, 0.6][k] + shift[k] + STAGGER * i) % NOISE_PERIOD);
 });
 
 const CLOUDS = `
@@ -2460,7 +2778,7 @@ float cloudAt(vec3 away, vec3 up, int waves, float lod, out vec3 slope) {
   vec4 first = noiseAt(uCloud[0] + away * CLOUD_WAVES[0]);
   vec3 bend = first.xyz * 0.55;
   float s = up.y * up.y;
-  float sum = 0.1 - 1.3 * s + 2.35 * s * s - 1.1 * s * s * s + CLOUD_WEIGHT[0] * first.w;
+  float sum = 0.06 - 0.8 * s + 1.45 * s * s - 0.7 * s * s * s + CLOUD_WEIGHT[0] * first.w;
   for (int i = 1; i < waves; i++) {
     vec3 q = uCloud[i] + away * CLOUD_WAVES[i] + bend * (1.0 + 0.5 * float(i));
     vec4 n = lod < 0.0 ? noiseAt(q) : noiseAt(q, lod);
@@ -2797,6 +3115,7 @@ void main() {
   bool open = far > 1e8;
   vec2 air = ball(uEye, d, AIR_TOP);
   bool inside = air.x < 0.0 && air.y > 0.0, crosses = air.y > 0.0;
+  vec3 points = open ? light : vec3(0.0);
   if (open && uStars > 0.0) light += milkyWay(d);
 
   // The ring lies outside the air, so it is either behind all of it or in front.
@@ -2856,7 +3175,8 @@ void main() {
   }
   if (ringFirst) light = mix(light, ring.rgb, ring.w);
   vec3 shown = film(light);
-  colour = vec4(shown, dot(shown, vec3(0.3, 0.59, 0.11)));
+  // The last value finds edges, and stars are none: smoothing would tear them into crosses.
+  colour = vec4(shown, dot(open ? film(max(light - points, 0.0)) : shown, vec3(0.3, 0.59, 0.11)));
 }`;
 
 // Edges: where brightness jumps, the picture is blurred a little along the edge.
@@ -3071,7 +3391,7 @@ class Renderer {
     const sky = { uSun: sun, uScatterAir: air.scatterAir, uLoseAir: air.loseAir, uScatterHaze: air.scatterHaze, uLoseHaze: air.loseHaze };
 
     const same = { uSea: planet.hasSea ? 1 : 0, uLava: planet.lava, uShift: planet.shift, uTime: time,
-      uCloud: cloudOrigins(eye, time), uCloudLimit: cloudLimit(planet.cloud), uRing: planet.ring, uRingColour: planet.ringColour, uRingSeed: planet.ringSeed,
+      uCloud: cloudOrigins(eye, time, planet.cloudShift), uCloudLimit: cloudLimit(planet.cloud), uRing: planet.ring, uRingColour: planet.ringColour, uRingSeed: planet.ringSeed,
     };
     this.biomes(planet.biomes);
 
@@ -3164,6 +3484,7 @@ const RING_COLOURS = [[0.72, 0.62, 0.48], [0.62, 0.64, 0.68], [0.7, 0.5, 0.4], [
 function lookOf(settings) {
   const random = createRandom(hashText(`${settings.seed}/look`));
   const strange = random(), ringTint = random(), ringSeed = random() * 8;
+  const cloudShift = [random() * 8, random() * 8, random() * 8];
   const [rock, sand] = STONE[settings.kind];
   return {
     air: airOf(settings, strange),
@@ -3174,7 +3495,7 @@ function lookOf(settings) {
     rock: colour(rock), sand: colour(sand),
     shift: [settings.temp / 100, settings.wet / 100],
     lights: settings.lights / 100,
-    cloud: settings.cloud / 100, cloudColour: CLOUD_COLOUR[settings.kind] ?? [0.92, 0.93, 0.95],
+    cloud: settings.cloud / 100, cloudShift, cloudColour: CLOUD_COLOUR[settings.kind] ?? [0.92, 0.93, 0.95],
     ring: settings.ring / 100, ringColour: RING_COLOURS[Math.floor(ringTint * 4)], ringSeed,
     seed: settings.seed,
     exposure: 1,
@@ -3295,8 +3616,9 @@ class Sharpness {
     } else this.calm = 0;
   }
 
-  at(width, height) {
-    const { part, steps, cell } = LEVELS[this.fixed ?? this.level];
+  /** How to draw a canvas of this size. `best` is for a picture to keep. */
+  at(width, height, best = false) {
+    const { part, steps, cell } = LEVELS[best ? LEVELS.length - 1 : this.fixed ?? this.level];
     return { part: Math.min(part, Math.sqrt(MOST / (width * height))), steps, cell };
   }
 }
@@ -3344,6 +3666,8 @@ class App {
     this.running = false; // Whether the time of day moves on.
     this.last = null; this.clock = 0;
     this.onMode = () => {};
+    this.onLost = () => {};
+    this.waiting = null; // Who asked for a picture as a file.
     this.show(settings);
     this.listen();
   }
@@ -3365,11 +3689,12 @@ class App {
       zoom: (factor) => (this.mode === 'orbit' ? this.orbit.zoom(factor) : flying((flight) => flight.shift(1 / factor))),
       spin: (angle) => { if (this.mode === 'orbit') this.orbit.spin(angle); },
     });
-    this.canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); this.lost = true; });
+    this.canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); this.lost = true; this.onLost(true); });
     this.canvas.addEventListener('webglcontextrestored', () => {
       this.start();
       this.world.forget();
       this.lost = false;
+      this.onLost(false);
     });
   }
 
@@ -3388,6 +3713,9 @@ class App {
     this.mode = mode;
     this.onMode(mode);
   }
+
+  /** Gives the next picture as a PNG file, drawn as sharp as it gets. `done` gets the file, or null. */
+  snap(done) { this.waiting = done; }
 
   /** Lets go of every key, as when the window loses the keyboard. */
   letGo() { this.hold = {}; }
@@ -3424,7 +3752,7 @@ class App {
     const ratio = Math.min(2, this.page.ratio());
     const outWidth = Math.max(1, Math.round(canvas.clientWidth * ratio)), outHeight = Math.max(1, Math.round(canvas.clientHeight * ratio));
     if (canvas.width !== outWidth || canvas.height !== outHeight) { canvas.width = outWidth; canvas.height = outHeight; }
-    const { part, steps, cell } = sharpness.at(outWidth, outHeight);
+    const { part, steps, cell } = sharpness.at(outWidth, outHeight, this.waiting !== null);
     const width = Math.max(1, Math.round(outWidth * part)), height = Math.max(1, Math.round(outHeight * part));
 
     this.move(dt);
@@ -3442,8 +3770,14 @@ class App {
     if (this.painted !== settings) { this.painted = settings; this.look = lookOf(settings); }
     this.renderer.draw({
       look, patches, sun: this.sun, skyTurn: skyTurn(this.hour), planet: this.look, time: this.clock, steps,
-      width, height, outWidth, outHeight, dot: Math.max(1, height / 900),
+      width, height, outWidth, outHeight, dot: Math.max(0.7, height / 900),
     });
+    if (this.waiting) {
+      // Asked right after drawing: later the browser may already have cleared the picture.
+      const done = this.waiting;
+      this.waiting = null;
+      canvas.toBlob(done, 'image/png');
+    }
   }
 
   /** The place below the middle of the picture when looking from outside, or below the camera when flying. */
@@ -3468,8 +3802,75 @@ class App {
 return { DAY, App };
 })();
 
-// src/app/keys.js
+// src/app/share.js
 const module27 = (() => {
+// Share codes, links and file names. A link is the page's address, then "#" and the code.
+
+const { decode, encode } = module6;
+
+const hashOf = (settings) => `#${encodeURIComponent(encode(settings))}`;
+
+/** Reads what stands behind the "#" of an address. Gives null if there is no planet in it. */
+function fromHash(hash) {
+  const text = String(hash ?? '').replace(/^#/, '');
+  try { return decode(decodeURIComponent(text)); } catch { return decode(text); }
+}
+
+/** Reads what somebody typed or pasted: a seed, a share code, or a whole link. */
+function fromText(text) {
+  const tidy = String(text ?? '').trim();
+  const link = /^[a-z][a-z0-9+.-]*:\/\/[^#]*(#.*)?$/i.exec(tidy);
+  return link ? fromHash(link[1]) : decode(tidy);
+}
+
+/** The link to a planet, or null for a page opened from disk: nobody else could open that. */
+const linkTo = (settings, address) => (/^https?:/i.test(address) ? address.replace(/#.*$/s, '') + hashOf(settings) : null);
+
+/** A file name that every system takes. */
+function pictureName(settings) {
+  const tidy = settings.seed.normalize('NFKD').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
+  return `planet-${tidy || 'picture'}.png`;
+}
+return { hashOf, fromHash, fromText, linkTo, pictureName };
+})();
+
+// src/app/words.js
+const module28 = (() => {
+// How numbers are written on the page.
+
+const round = (value, places) => value.toLocaleString('en-US', { minimumFractionDigits: places, maximumFractionDigits: places });
+
+/** 14.5 hours is "14:30". */
+function clock(hour) {
+  const minutes = Math.floor(((hour % 24) + 24) % 24 * 60 + 1e-6) % 1440;
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/** A distance given in kilometres. */
+function distance(km) {
+  const size = Math.abs(km);
+  if (size < 0.995) return `${round(Math.round(km * 100) * 10, 0)} m`;
+  return `${round(km, size < 9.95 ? 1 : 0)} km`;
+}
+
+const degrees = (celsius) => `${round(celsius, 0).replace(/^-0$/, '0').replace('-', '\u2212')} °C`;
+
+/** The place on the globe: "12° N, 40° W". */
+function position(latitude, longitude) {
+  const one = (v, plus, minus) => { const n = Math.round(Math.abs(v)); return `${n}°${n === 0 || (n === 180) ? '' : ` ${v > 0 ? plus : minus}`}`; };
+  return `${one(latitude, 'N', 'S')}, ${one(longitude, 'E', 'W')}`;
+}
+
+/** The value of a slider with its unit. Sliders round zero show which way they lean. */
+function sliderText({ min, unit }, value) {
+  const sign = value < 0 ? '\u2212' : value > 0 && min < 0 ? '+' : '';
+  return `${sign}${Math.abs(value)}${unit}`;
+}
+return { clock, distance, degrees, position, sliderText };
+})();
+
+// src/app/keys.js
+const module29 = (() => {
 // The keyboard. Keys that move the camera work for as long as they are held.
 
 const MOVES = {
@@ -3481,8 +3882,9 @@ const MOVES = {
 /**
  * `hold(moves)` gets what is held down each time it changes; `press(key)` gets
  * other keys, by the letter they stand for, and answers true if it used one.
+ * While `busy()` is true no key moves the camera: the guide is open, and scrolls with them.
  */
-function listenToKeys(window, { hold, press }) {
+function listenToKeys(window, { hold, press, busy = () => false }) {
   const down = new Set();
   let fast = false;
   const tell = () => {
@@ -3502,6 +3904,7 @@ function listenToKeys(window, { hold, press }) {
     if (event.key === 'Shift') { fast = true; tell(); return; }
     if (event.ctrlKey || event.metaKey || event.altKey || taken(event)) return;
     if (MOVES[event.code]) {
+      if (busy()) return;
       event.preventDefault();
       if (!down.has(event.code)) { down.add(event.code); tell(); }
     } else if (!event.repeat && press(event.key.toLowerCase())) event.preventDefault();
@@ -3517,26 +3920,352 @@ function listenToKeys(window, { hold, press }) {
 return { listenToKeys };
 })();
 
+// src/app/stick.js
+const module30 = (() => {
+// The round stick and the two buttons for flying by touch.
+
+/** `hold(moves)` gets { forward, right } from the stick and { up } from the buttons, whenever they change. */
+function listenToStick({ stick, rise, sink }, hold) {
+  const knob = stick.querySelector('i'), moves = { forward: 0, right: 0, up: 0 };
+  let finger = null;
+  const set = (more) => { Object.assign(moves, more); hold({ ...moves }); };
+  const move = (event) => {
+    const box = stick.getBoundingClientRect(), reach = Math.max(1, box.width / 2 - 14);
+    let x = (event.clientX - box.left - box.width / 2) / reach, y = (event.clientY - box.top - box.height / 2) / reach;
+    const far = Math.hypot(x, y);
+    if (far > 1) { x /= far; y /= far; }
+    knob.style.transform = `translate(${(x * reach).toFixed(1)}px, ${(y * reach).toFixed(1)}px)`;
+    // Nothing happens close to the middle, and halfway out is gentle.
+    const push = Math.min(1, far) < 0.12 ? 0 : Math.min(1, far);
+    set({ forward: -y * push || 0, right: x * push || 0 });
+  };
+  const free = () => { finger = null; knob.style.transform = ''; set({ forward: 0, right: 0 }); };
+  stick.addEventListener('pointerdown', (event) => {
+    if (finger !== null) return;
+    finger = event.pointerId;
+    stick.setPointerCapture?.(finger);
+    event.preventDefault();
+    move(event);
+  });
+  stick.addEventListener('pointermove', (event) => { if (event.pointerId === finger) move(event); });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) stick.addEventListener(type, (event) => { if (event.pointerId === finger) free(); });
+  for (const [button, up] of [[rise, 1], [sink, -1]]) {
+    button.addEventListener('pointerdown', (event) => { button.setPointerCapture?.(event.pointerId); set({ up }); });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(type, () => { if (moves.up === up) set({ up: 0 }); });
+    button.addEventListener('contextmenu', (event) => event.preventDefault());
+  }
+  return { free: () => { free(); set({ up: 0 }); } };
+}
+return { listenToStick };
+})();
+
+// src/app/panel.js
+const module31 = (() => {
+// The buttons, sliders and texts round the picture.
+
+const { SLIDERS, KINDS, KIND, RADIUS_KM, encode, decode, randomSeed, settingsFromSeed } = module6;
+const { fromHash, fromText, hashOf, linkTo, pictureName } = module27;
+const { clock, degrees, distance, position, sliderText } = module28;
+const { listenToKeys } = module29;
+const { listenToStick } = module30;
+
+const GROUPS = ['Land', 'Climate', 'Sky'];
+const STEPS_BACK = 100;
+const HINTS = {
+  fly: ['W A S D to fly, E and Q to rise and sink, drag to look round', 'Stick to fly, drag to look round'],
+  tour: ['The tour flies by itself. Drag or press a key to take over.', 'The tour flies by itself. Drag to take over.'],
+};
+
+function startPanel({ window, app, first }) {
+  const { document } = window;
+  const at = (id) => document.getElementById(id);
+  const make = (tag, more = {}, ...children) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(more)) if (k in e) e[k] = v; else e.setAttribute(k, v); e.append(...children); return e; };
+  const text = (node, words) => { if (node.textContent !== words) node.textContent = words; };
+  const touch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const narrow = () => window.innerHeight <= 480 || window.innerWidth <= 480 || (window.innerWidth <= 760 && window.innerHeight > window.innerWidth); // As in style.css.
+
+  // ---- The planet and its history ----
+  let settings = first;
+  const past = []; // Share codes of what was on show before.
+  let lastChange = null, writing = null;
+
+  const own = () => settingsFromSeed(settings.seed, settings.kind);
+
+  /** Shows a planet. `change` names what was changed: a slider dragged for a while counts as one step. */
+  function show(next, change = null) {
+    if (encode(next) === encode(settings)) { refresh(); return; }
+    if (change === null || change !== lastChange) { past.push(encode(settings)); if (past.length > STEPS_BACK) past.shift(); }
+    lastChange = change;
+    settings = next;
+    app.show(settings);
+    refresh();
+  }
+
+  function back() {
+    if (!past.length) return;
+    settings = decode(past.pop());
+    lastChange = null;
+    app.show(settings);
+    refresh();
+  }
+
+  function newPlanet() {
+    const seed = randomSeed(), keep = at('keep').value;
+    show(keep === 'all' ? { ...settings, seed } : settingsFromSeed(seed, keep === 'kind' ? settings.kind : undefined));
+  }
+
+  /** Writes the planet into the page's address. Not at every step of a slider: browsers stop pages that do so. */
+  function writeAddress() {
+    window.clearTimeout(writing);
+    writing = window.setTimeout(() => {
+      writing = null;
+      // Some browsers do not allow this for a page opened from disk. Everything else still works.
+      try { window.history.replaceState(null, '', hashOf(settings)); } catch { /* no address to write to */ }
+    }, 400);
+  }
+
+  // ---- Sliders and kinds ----
+  const rows = new Map();
+  for (const group of GROUPS) {
+    const list = SLIDERS.filter((s) => s.group === group).map((slider) => {
+      const input = make('input', { type: 'range', id: `slider-${slider.id}`, min: slider.min, max: slider.max, step: slider.step });
+      const output = make('output', { htmlFor: input.id }), undo = make('button', { type: 'button', textContent: '\u21ba', title: `Put ${slider.label.toLowerCase()} back`, 'aria-label': `Put ${slider.label.toLowerCase()} back` });
+      input.addEventListener('input', () => show({ ...settings, [slider.id]: Number(input.value) }, slider.id));
+      undo.addEventListener('click', () => { show({ ...settings, [slider.id]: own()[slider.id] }); input.focus(); });
+      const row = make('div', { className: 'slider' }, make('label', { htmlFor: input.id, textContent: slider.label }), output, undo, input);
+      if (slider.hint) { row.append(make('small', { id: `${input.id}-hint`, textContent: slider.hint })); input.setAttribute('aria-describedby', `${input.id}-hint`); }
+      rows.set(slider, { row, input, output });
+      return row;
+    });
+    at('sliders').append(make('details', { open: group === 'Land' || !narrow() }, make('summary', { textContent: group }), ...list));
+  }
+  const kinds = KINDS.map((kind) => {
+    const button = make('button', { type: 'button', textContent: kind.name });
+    button.addEventListener('click', () => show(settingsFromSeed(settings.seed, kind.id)));
+    at('kinds').append(button);
+    return [kind, button];
+  });
+
+  /** Brings every control in line with the settings. */
+  function refresh() {
+    const mine = own();
+    let moved = false;
+    for (const [slider, { row, input, output }] of rows) {
+      const value = settings[slider.id], words = sliderText(slider, value);
+      if (Number(input.value) !== value) input.value = value;
+      text(output, words);
+      input.setAttribute('aria-valuetext', words);
+      row.classList.toggle('moved', value !== mine[slider.id]);
+      moved ||= value !== mine[slider.id];
+    }
+    for (const [kind, button] of kinds) button.setAttribute('aria-pressed', String(kind.id === settings.kind));
+    if (document.activeElement !== at('seed')) at('seed').value = settings.seed;
+    at('code').value = encode(settings);
+    at('reset').disabled = !moved;
+    at('back').disabled = past.length === 0;
+    text(at('name'), settings.seed);
+    text(at('kind'), KIND[settings.kind].name + (settings.ring > 0 ? ' with rings' : ''));
+    document.title = `${settings.seed} \u00b7 Planet generator`;
+    at('planet').setAttribute('aria-label', `The planet ${settings.seed}, ${KIND[settings.kind].name}`);
+    writeAddress();
+  }
+
+  // ---- Seeds, sharing and pictures ----
+  let fading = null;
+  function say(words) {
+    text(at('toast'), words);
+    at('toast').classList.add('on');
+    window.clearTimeout(fading);
+    fading = window.setTimeout(() => at('toast').classList.remove('on'), 2600);
+  }
+
+  at('seed-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const next = fromText(at('seed').value);
+    at('seed').blur();
+    if (next) show(next); else say('Type a seed first, any word will do');
+    at('seed').value = settings.seed;
+  });
+  at('seed').addEventListener('focus', () => at('seed').select());
+  at('code').addEventListener('focus', () => at('code').select());
+
+  async function copy(words, done) {
+    try { await window.navigator.clipboard.writeText(words); say(done); return; } catch { /* not allowed here: the old way below */ }
+    const box = make('textarea', { value: words, readOnly: true });
+    box.style.position = 'fixed'; box.style.opacity = '0';
+    const { activeElement } = document;
+    document.body.append(box);
+    box.focus();
+    box.select();
+    let worked = false;
+    try { worked = document.execCommand('copy'); } catch { /* neither */ }
+    box.remove();
+    activeElement?.focus?.();
+    if (worked) say(done); else { at('code').focus(); say('Your browser did not allow it. Copy the marked code by hand.'); }
+  }
+  at('copy').addEventListener('click', () => copy(encode(settings), 'Share code copied'));
+  at('copy-link').hidden = linkTo(settings, window.location.href) === null;
+  at('copy-link').addEventListener('click', () => copy(linkTo(settings, window.location.href), 'Link copied'));
+
+  function save() {
+    app.snap((blob) => {
+      if (!blob) { say('The picture could not be made'); return; }
+      const address = window.URL.createObjectURL(blob), link = make('a', { href: address, download: pictureName(settings) });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(address), 30000);
+      say('Picture saved');
+    });
+  }
+
+  // ---- The camera and the day ----
+  let hinting = null;
+  function mode(name) {
+    for (const button of at('modes').children) button.setAttribute('aria-pressed', String(button.dataset.mode === name));
+    document.body.classList.toggle('fly', name === 'fly');
+    at('speed-row').hidden = name !== 'fly';
+    stick.free();
+    if (name !== 'orbit' && narrow()) panel(false); // Room to fly.
+    window.clearTimeout(hinting);
+    at('hint').hidden = !HINTS[name];
+    if (!HINTS[name]) return;
+    text(at('hint'), HINTS[name][touch ? 1 : 0]);
+    hinting = window.setTimeout(() => { at('hint').hidden = true; }, 7000);
+  }
+  let byKeys = {}, byStick = {};
+  const hold = () => { app.hold = { ...byKeys }; for (const k of ['forward', 'right', 'up']) if (byStick[k]) app.hold[k] = byStick[k]; };
+  const stick = listenToStick({ stick: at('stick'), rise: at('rise'), sink: at('sink') }, (moves) => { byStick = moves; hold(); });
+  app.onMode = mode;
+  for (const button of at('modes').children) button.addEventListener('click', (event) => {
+    if (event.detail > 0) button.blur(); // After a mouse click the space bar is for rising again.
+    app.go(button.dataset.mode);
+  });
+
+  function play(on = !app.running) {
+    app.running = on;
+    at('play').setAttribute('aria-pressed', String(on));
+    text(at('play'), on ? 'Pause day' : 'Play day');
+  }
+  at('play').addEventListener('click', () => play());
+  let dragging = false;
+  at('hour').addEventListener('input', () => { dragging = true; app.setLocalHour(Number(at('hour').value)); tell(); });
+  for (const type of ['change', 'blur', 'pointerup']) at('hour').addEventListener(type, () => { dragging = false; });
+
+  // ---- The words in the corner ----
+  function tell() {
+    const here = app.here();
+    text(at('place'), here.name);
+    text(at('position'), position(here.latitude, here.longitude));
+    text(at('altitude'), distance(here.altitude));
+    text(at('clock'), clock(here.hour));
+    text(at('warmth'), settings.air > 0 ? degrees(here.celsius) : 'None');
+    if (app.mode === 'fly') text(at('speed'), `${distance(Math.hypot(...app.camera.speed) * RADIUS_KM)}/s`);
+    if (!dragging) at('hour').value = here.hour;
+    at('hour').setAttribute('aria-valuetext', clock(here.hour));
+  }
+  let told = -Infinity;
+  /** To be called for every picture. */
+  const tick = (time) => { if (time - told >= 150) { told = time; tell(); } };
+
+  // ---- Showing, hiding, guide, keys ----
+  function panel(open) {
+    document.body.classList.toggle('closed', !open);
+    at('toggle-panel').setAttribute('aria-expanded', String(open));
+    text(at('toggle-panel'), open ? 'Hide controls' : 'Controls');
+  }
+  const isOpen = () => !document.body.classList.contains('closed');
+  panel(!narrow());
+  at('toggle-panel').addEventListener('click', () => panel(!isOpen()));
+  function bare(on) {
+    document.body.classList.toggle('bare', on);
+    at('show-all').hidden = !on;
+    if (on) at('show-all').focus({ preventScroll: true });
+  }
+  at('hide-all').addEventListener('click', () => bare(true));
+  at('show-all').addEventListener('click', () => bare(false));
+
+  const guide = at('guide');
+  const openGuide = () => { if (guide.open) return; keys.free(); stick.free(); if (guide.showModal) guide.showModal(); else guide.setAttribute('open', ''); };
+  const closeGuide = () => { if (guide.close) guide.close(); else guide.removeAttribute('open'); };
+  at('open-guide').addEventListener('click', openGuide);
+  at('close-guide').addEventListener('click', closeGuide);
+  guide.addEventListener('click', (event) => { if (event.target === guide) closeGuide(); });
+
+  at('new').addEventListener('click', newPlanet);
+  at('back').addEventListener('click', back);
+  at('reset').addEventListener('click', () => show(own()));
+  at('save').addEventListener('click', save);
+  const north = () => { if (app.mode !== 'orbit') app.go('orbit'); app.orbit.northUp(); };
+  at('north').addEventListener('click', north);
+  at('quality').addEventListener('change', () => { const { value } = at('quality'); app.sharpness.fixed = value === '' ? null : Number(value); });
+  at('reload').addEventListener('click', () => window.location.reload());
+
+  const actions = { __proto__: null,
+    o: () => app.go('orbit'), f: () => app.go('fly'), t: () => app.go('tour'), n: newPlanet, b: back, p: () => play(), r: north, i: save,
+    m: () => { bare(false); panel(!isOpen()); }, h: () => bare(!document.body.classList.contains('bare')), g: () => (guide.open ? closeGuide() : openGuide()),
+  };
+  const keys = listenToKeys(window, {
+    hold: (moves) => { byKeys = moves; hold(); },
+    press: (key) => { if (guide.open && key !== 'g') return false; actions[key]?.(); return key in actions; },
+    busy: () => guide.open,
+  });
+  window.addEventListener('hashchange', () => { const next = fromHash(window.location.hash); if (next) show(next); });
+
+  refresh();
+  return { tick, say };
+}
+
+/** Covers the page with a message, for when there is no picture to show. */
+function trouble(document, title, words) {
+  document.getElementById('trouble-title').textContent = title;
+  document.getElementById('trouble-text').textContent = words;
+  document.getElementById('trouble').hidden = false;
+}
+return { startPanel, trouble };
+})();
+
 // src/app/main.js
-const module28 = (() => {
+const module32 = (() => {
+// Starts everything.
+
 const { App } = module26;
-const { listenToKeys } = module27;
+const { startPanel, trouble } = module31;
+const { fromHash } = module27;
 const { settingsFromSeed } = module6;
 
-const canvas = document.getElementById('planet');
-const program = URL.createObjectURL(new Blob([document.getElementById('worker').textContent], { type: 'text/javascript' }));
-const app = new App({
-  canvas,
-  startWorker: () => new Worker(program),
-  cores: navigator.hardwareConcurrency || 2,
-  ratio: () => window.devicePixelRatio || 1,
-}, settingsFromSeed('quiet-heron-512'));
-listenToKeys(window, {
-  hold: (moves) => { app.hold = moves; },
-  press: (key) => { const mode = { o: 'orbit', f: 'fly', t: 'tour' }[key]; if (mode) app.go(mode); return Boolean(mode); },
-});
-const next = (time) => { app.frame(time); requestAnimationFrame(next); };
-requestAnimationFrame(next);
+const FIRST = 'silent-lagoon-915';
+
+const program = () => URL.createObjectURL(new Blob([document.getElementById('worker').textContent], { type: 'text/javascript' }));
+
+function start() {
+  const first = fromHash(window.location.hash) ?? settingsFromSeed(FIRST);
+  let address = null;
+  const app = new App({
+    canvas: document.getElementById('planet'),
+    startWorker: () => new Worker(address ??= program()),
+    cores: navigator.hardwareConcurrency || 2,
+    ratio: () => window.devicePixelRatio || 1,
+  }, first);
+  app.onLost = (lost) => { document.getElementById('trouble').hidden = true; if (lost) trouble(document, 'The graphics card was reset', 'The picture should come back by itself in a moment. If it does not, reload the page: your planet is kept in its address.'); };
+  const panel = startPanel({ window, app, first });
+  const next = (time) => {
+    try { app.frame(time); panel.tick(time); } catch (error) {
+      trouble(document, 'Something went wrong', `Reload the page to go on: your planet is kept in its address. The error was: ${error.message}`);
+      throw error;
+    }
+    requestAnimationFrame(next);
+  };
+  requestAnimationFrame(next);
+}
+
+try { start(); } catch (error) {
+  const known = /^no (WebGL2|float pictures)$/.test(error.message);
+  trouble(document, 'This browser cannot draw the planet', known
+    ? 'It needs WebGL 2, which every current browser has. Update the browser, or turn on "hardware acceleration" (also called "graphics acceleration") in its settings and restart it.'
+    : `Something went wrong at the start: ${error.message}`);
+  if (!known) throw error;
+}
 return {  };
 })();
 </script>

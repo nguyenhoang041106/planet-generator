@@ -123,7 +123,7 @@ export class Renderer {
     const sky = { uSun: sun, uScatterAir: air.scatterAir, uLoseAir: air.loseAir, uScatterHaze: air.scatterHaze, uLoseHaze: air.loseHaze };
 
     const same = { uSea: planet.hasSea ? 1 : 0, uLava: planet.lava, uShift: planet.shift, uTime: time,
-      uCloud: cloudOrigins(eye, time), uCloudLimit: cloudLimit(planet.cloud), uRing: planet.ring, uRingColour: planet.ringColour, uRingSeed: planet.ringSeed,
+      uCloud: cloudOrigins(eye, time, planet.cloudShift), uCloudLimit: cloudLimit(planet.cloud), uRing: planet.ring, uRingColour: planet.ringColour, uRingSeed: planet.ringSeed,
     };
     this.biomes(planet.biomes);
 

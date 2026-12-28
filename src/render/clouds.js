@@ -11,7 +11,7 @@ export const CLOUD_HEIGHT = 0.0115;
 export const CLOUD_WAVES = [2.3, 5.9, 14, 39, 118, 460, 1900];
 const WEIGHT = [0.3, 0.32, 0.27, 0.19, 0.12, 0.07, 0.05];
 /** Clouds build up where it rains: round the equator and at 50 degrees. */
-const beltOf = (y) => { const s = y * y; return 0.1 - 1.3 * s + 2.35 * s * s - 1.1 * s * s * s; };
+const beltOf = (y) => { const s = y * y; return 0.06 - 0.8 * s + 1.45 * s * s - 0.7 * s * s * s; };
 
 /** Reads the block between its points, as the graphics card does. */
 export function readBlock(block, x, y, z, size = NOISE_SIZE) {
@@ -28,9 +28,11 @@ export function readBlock(block, x, y, z, size = NOISE_SIZE) {
   return out;
 }
 
+const NOWHERE = [0, 0, 0], STAGGER = 1.37;
+
 /** The raw cloud number at a direction, as in the shader below. */
-export function cloudNumber(block, p, move = 0) {
-  const read = (i, by) => readBlock(block, ...p.map((v, k) => v * CLOUD_WAVES[i] + (by ? by[k] * (1 + 0.5 * i) : 0) + move * i));
+export function cloudNumber(block, p, shift = NOWHERE) {
+  const read = (i, by) => readBlock(block, ...p.map((v, k) => v * CLOUD_WAVES[i] + (by ? by[k] * (1 + 0.5 * i) : 0) + shift[k] + STAGGER * i));
   const bend = read(0).slice(0, 3).map((v) => v * 0.55);
   let sum = beltOf(p[1]);
   for (let i = 0; i < CLOUD_WAVES.length; i++) sum += WEIGHT[i] * read(i, i > 0 && bend)[3];
@@ -42,17 +44,17 @@ let levels = null;
 export function cloudLimit(share) {
   if (!levels) {
     const block = makeNoiseBlock(), points = spread(2500);
-    levels = Float64Array.from({ length: 2500 }, (_, i) => cloudNumber(block, points.subarray(i * 3, i * 3 + 3), 1.37)).sort();
+    levels = Float64Array.from({ length: 2500 }, (_, i) => cloudNumber(block, points.subarray(i * 3, i * 3 + 3))).sort();
   }
   if (share <= 0) return 9;
   const at = clamp(1 - share, 0, 1) * (levels.length - 1), i = Math.floor(at);
   return mix(levels[i], levels[Math.min(i + 1, levels.length - 1)], at - i) - (share >= 1 ? 0.3 : 0);
 }
 
-/** The eye in the noise block for each size of wave. The clouds drift and slowly change shape. */
-export const cloudOrigins = (eye, time) => CLOUD_WAVES.flatMap((f, i) => {
+/** The eye in the noise block for each size of wave. `shift` differs from planet to planet. The clouds drift and slowly change shape. */
+export const cloudOrigins = (eye, time, shift = NOWHERE) => CLOUD_WAVES.flatMap((f, i) => {
   const drift = time * (0.0016 + 0.0011 * i);
-  return noiseOrigin(eye, f).map((v, k) => (v + drift * [1, 0.35, 0.6][k] + 1.37 * i) % NOISE_PERIOD);
+  return noiseOrigin(eye, f).map((v, k) => (v + drift * [1, 0.35, 0.6][k] + shift[k] + STAGGER * i) % NOISE_PERIOD);
 });
 
 export const CLOUDS = `
@@ -68,7 +70,7 @@ float cloudAt(vec3 away, vec3 up, int waves, float lod, out vec3 slope) {
   vec4 first = noiseAt(uCloud[0] + away * CLOUD_WAVES[0]);
   vec3 bend = first.xyz * 0.55;
   float s = up.y * up.y;
-  float sum = 0.1 - 1.3 * s + 2.35 * s * s - 1.1 * s * s * s + CLOUD_WEIGHT[0] * first.w;
+  float sum = 0.06 - 0.8 * s + 1.45 * s * s - 0.7 * s * s * s + CLOUD_WEIGHT[0] * first.w;
   for (int i = 1; i < waves; i++) {
     vec3 q = uCloud[i] + away * CLOUD_WAVES[i] + bend * (1.0 + 0.5 * float(i));
     vec4 n = lod < 0.0 ? noiseAt(q) : noiseAt(q, lod);
