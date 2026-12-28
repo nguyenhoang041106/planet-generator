@@ -11,11 +11,11 @@ export const AIR_TOP = 1.14;
 export const HAZE_FORWARD = 0.76;
 export const SUNLIGHT = 4.2;
 /** Light that is scattered several times is not followed. This share of the sunlight stands in for it. */
-export const MORE = 0.045;
+export const MORE = 0.05;
 
 // For each kind of planet: how thick the air is, looking straight up, for red,
 // green and blue light, and the same for haze.
-const EARTH = [0.066, 0.15, 0.36];
+const EARTH = [0.046, 0.107, 0.26];
 const KIND_AIR = {
   terra: { air: EARTH, haze: [0.018, 0.018, 0.018] },
   ocean: { air: EARTH, haze: [0.05, 0.05, 0.05] },
@@ -81,6 +81,11 @@ vec3 sunThrough(vec3 p) {
 }
 // From 0 at night to 1 by day, with a soft dusk between.
 float dayAt(vec3 p) { return smoothstep(-0.12, 0.45, dot(normalize(p), uSun)); }
+// Light from the whole sky on level ground; paler than the sky itself, as haze and clouds add white.
+vec3 skyAbove(float day) {
+  vec3 c = vec3(1.0) - exp(-uLoseAir * AIR_HEIGHT * 1.6);
+  return mix(c, vec3(dot(c, vec3(0.4, 0.4, 0.2))), 0.45) * day * 0.62;
+}
 // Distances at which a ray enters and leaves a ball round the centre; x > y if it misses.
 vec2 ball(vec3 o, vec3 d, float r) {
   float b = dot(o, d), q = b * b - dot(o, o) + r * r;

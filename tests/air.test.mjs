@@ -73,15 +73,15 @@ test('the sky in the picture has the colours that a slow, exact sum gives', () =
   stage.setPlanet(settings);
   const sun = normalize([0.6, 0.5, 0.4]), { air } = lookOf(settings);
   const views = [
-    { position: [0, 0, 1.001], forward: [0, 0.45, 0.2], up: [0, 0, 1], exposure: 1.25 }, // from the ground, at noon
-    { position: [-0.55, -0.6, -0.58].map((v) => v * 1.2), forward: normalize([0.7, -0.4, 0.4]), up: [0, 1, 0], exposure: 0.99 }, // past the edge of the planet, near dusk
-    { position: [0, 0, 3], forward: normalize([0.36, 0, -1]), up: [0, 1, 0], exposure: 0.9 },
+    { position: [0, 0, 1.001], forward: [0, 0.45, 0.2], up: [0, 0, 1] }, // from the ground, at noon
+    { position: [-0.55, -0.6, -0.58].map((v) => v * 1.2), forward: normalize([0.7, -0.4, 0.4]), up: [0, 1, 0] }, // past the edge of the planet, near dusk
+    { position: [0, 0, 3], forward: normalize([0.36, 0, -1]), up: [0, 1, 0] },
   ];
   let checked = 0;
   for (const view of views) {
     const pixels = stage.draw(view, sun, { steps: 24, stars: 0 });
     const forward = normalize(view.forward), right = normalize(cross(forward, view.up)), up = cross(right, forward);
-    const alt = length(view.position) - 1, exposure = 1.25 + (0.9 - 1.25) * smoothstep(0.05, 1, alt);
+    const alt = length(view.position) - 1, exposure = 1.35 + (1 - 1.35) * smoothstep(0.05, 1, alt);
     for (let y = 5; y < S; y += 15) for (let x = 5; x < S; x += 15) {
       const d = normalize(addScaled(addScaled(forward, right, ((x + 0.5) / S * 2 - 1) * FIELD), up, (1 - (y + 0.5) / S * 2) * FIELD));
       const low = enter(view.position, d, 1.004);

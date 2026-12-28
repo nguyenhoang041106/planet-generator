@@ -615,11 +615,50 @@ return { CELLS, SIDE, DEEPEST, STRIDE, FACES, faceToBall, patchKey, cellSize, pa
 
 // src/planet/climate.js
 const module7 = (() => {
-/** Warmth and rain at a place, both from 0 to 1. */
-function createClimate() {
-  return () => [0.5, 0.5];
+// Warmth and rain. Warmth falls towards the poles and with height; rain comes in
+// belts, as on Earth: wet round the equator, dry near 30 degrees, wet again
+// further out, dry at the poles. Noise breaks the belts up.
+//
+// The temperature and rainfall sliders are not in here: they are added when the
+// ground is coloured, so moving them needs no new ground.
+
+const { Noise } = module2;
+const { hashText } = module1;
+const { clamp, mix, smoothstep } = module3;
+const { RADIUS_KM } = module4;
+
+/** Warmth from 0 to 1 at sea level, by the sine of the latitude. Also written in shaders.js for the sea. */
+const seaWarmth = (y) => 0.98 - 1.02 * y * y;
+/** Warmth lost with each kilometre of height. */
+const COOLING = 0.075;
+
+const BELTS = [[0, 0.3], [0.2, 0.18], [0.5, -0.2], [0.8, 0.1], [1, -0.08]];
+function belt(y) {
+  const s = Math.abs(y);
+  for (let i = 1; i < BELTS.length; i++) {
+    const [a, from] = BELTS[i - 1], [b, to] = BELTS[i];
+    if (s <= b) return mix(from, to, smoothstep(a, b, s));
+  }
+  return BELTS.at(-1)[1];
 }
-return { createClimate };
+
+function createClimate(settings) {
+  const noise = new Noise(hashText(`${settings.seed}/climate`));
+  return (x, y, z, height) => {
+    const km = Math.max(0, height * RADIUS_KM);
+    const a = noise.at(x * 1.7, y * 1.7, z * 1.7), b = noise.at(x * 4.1 + 9, y * 4.1, z * 4.1), c = noise.at(x * 9.7, y * 9.7 + 4, z * 9.7);
+    const warmth = seaWarmth(y) - km * COOLING + 0.05 * a + 0.03 * c;
+    // Coasts get more rain than the inland, and high ground less.
+    const rain = 0.5 + belt(y) + 0.24 * a + 0.2 * b + 0.09 * c + 0.1 * (1 - smoothstep(0, 1.2, km)) - 0.02 * km;
+    return [clamp(warmth, 0, 1), clamp(rain, 0, 1)];
+  };
+}
+
+/** The share of warmth and rain that is really there, with the sliders. */
+const withSliders = ([warmth, rain], settings) => [clamp(warmth + settings.temp / 100, 0, 1), clamp(rain + settings.wet / 100, 0, 1)];
+/** Warmth as a temperature. */
+const celsius = (warmth) => -32 + 66 * warmth;
+return { seaWarmth, COOLING, createClimate, withSliders, celsius };
 })();
 
 // src/planet/maker.js
@@ -1545,11 +1584,50 @@ return { Ground };
 
 // src/planet/climate.js
 const module9 = (() => {
-/** Warmth and rain at a place, both from 0 to 1. */
-function createClimate() {
-  return () => [0.5, 0.5];
+// Warmth and rain. Warmth falls towards the poles and with height; rain comes in
+// belts, as on Earth: wet round the equator, dry near 30 degrees, wet again
+// further out, dry at the poles. Noise breaks the belts up.
+//
+// The temperature and rainfall sliders are not in here: they are added when the
+// ground is coloured, so moving them needs no new ground.
+
+const { Noise } = module4;
+const { hashText } = module3;
+const { clamp, mix, smoothstep } = module1;
+const { RADIUS_KM } = module5;
+
+/** Warmth from 0 to 1 at sea level, by the sine of the latitude. Also written in shaders.js for the sea. */
+const seaWarmth = (y) => 0.98 - 1.02 * y * y;
+/** Warmth lost with each kilometre of height. */
+const COOLING = 0.075;
+
+const BELTS = [[0, 0.3], [0.2, 0.18], [0.5, -0.2], [0.8, 0.1], [1, -0.08]];
+function belt(y) {
+  const s = Math.abs(y);
+  for (let i = 1; i < BELTS.length; i++) {
+    const [a, from] = BELTS[i - 1], [b, to] = BELTS[i];
+    if (s <= b) return mix(from, to, smoothstep(a, b, s));
+  }
+  return BELTS.at(-1)[1];
 }
-return { createClimate };
+
+function createClimate(settings) {
+  const noise = new Noise(hashText(`${settings.seed}/climate`));
+  return (x, y, z, height) => {
+    const km = Math.max(0, height * RADIUS_KM);
+    const a = noise.at(x * 1.7, y * 1.7, z * 1.7), b = noise.at(x * 4.1 + 9, y * 4.1, z * 4.1), c = noise.at(x * 9.7, y * 9.7 + 4, z * 9.7);
+    const warmth = seaWarmth(y) - km * COOLING + 0.05 * a + 0.03 * c;
+    // Coasts get more rain than the inland, and high ground less.
+    const rain = 0.5 + belt(y) + 0.24 * a + 0.2 * b + 0.09 * c + 0.1 * (1 - smoothstep(0, 1.2, km)) - 0.02 * km;
+    return [clamp(warmth, 0, 1), clamp(rain, 0, 1)];
+  };
+}
+
+/** The share of warmth and rain that is really there, with the sliders. */
+const withSliders = ([warmth, rain], settings) => [clamp(warmth + settings.temp / 100, 0, 1), clamp(rain + settings.wet / 100, 0, 1)];
+/** Warmth as a temperature. */
+const celsius = (warmth) => -32 + 66 * warmth;
+return { seaWarmth, COOLING, createClimate, withSliders, celsius };
 })();
 
 // src/planet/world.js
@@ -1804,11 +1882,11 @@ const AIR_TOP = 1.14;
 const HAZE_FORWARD = 0.76;
 const SUNLIGHT = 4.2;
 /** Light that is scattered several times is not followed. This share of the sunlight stands in for it. */
-const MORE = 0.045;
+const MORE = 0.05;
 
 // For each kind of planet: how thick the air is, looking straight up, for red,
 // green and blue light, and the same for haze.
-const EARTH = [0.066, 0.15, 0.36];
+const EARTH = [0.046, 0.107, 0.26];
 const KIND_AIR = {
   terra: { air: EARTH, haze: [0.018, 0.018, 0.018] },
   ocean: { air: EARTH, haze: [0.05, 0.05, 0.05] },
@@ -1874,6 +1952,11 @@ vec3 sunThrough(vec3 p) {
 }
 // From 0 at night to 1 by day, with a soft dusk between.
 float dayAt(vec3 p) { return smoothstep(-0.12, 0.45, dot(normalize(p), uSun)); }
+// Light from the whole sky on level ground; paler than the sky itself, as haze and clouds add white.
+vec3 skyAbove(float day) {
+  vec3 c = vec3(1.0) - exp(-uLoseAir * AIR_HEIGHT * 1.6);
+  return mix(c, vec3(dot(c, vec3(0.4, 0.4, 0.2))), 0.45) * day * 0.62;
+}
 // Distances at which a ray enters and leaves a ball round the centre; x > y if it misses.
 vec2 ball(vec3 o, vec3 d, float r) {
   float b = dot(o, d), q = b * b - dot(o, o) + r * r;
@@ -2013,6 +2096,11 @@ const module15 = (() => {
 const { AIR } = module13;
 const { NOISE } = module14;
 
+// How many waves of noise fit on one planet radius: water, the edge of the ice, lava.
+const WAVES = [900, 5200, 21000];
+const ICE = 14;
+const CRUST = [23, 170, 1300];
+
 const LENS = `
 uniform vec3 uEye;    // The camera, from the centre of the planet.
 uniform vec3 uRight, uUp, uForward;
@@ -2033,21 +2121,81 @@ void main() {
   gl_Position = vec4(dot(p, uRight) / uLens.x, dot(p, uUp) / uLens.y, ((f + n) * z - 2.0 * f * n) / (f - n), z);
 }`;
 
+// The grain of the ground is read at these frequencies, from regions down to stones.
+const GRAIN = [9, 61, 420, 3300, 26000];
+
 const GROUND_FRAGMENT = `
 in vec3 vPlace; in vec3 vSlope; in float vHeight; in vec2 vClimate;
 uniform vec3 uEye;
+uniform vec3 uGrain[5];       // The eye in the noise block, for each size of grain.
+uniform sampler2D uBiomes;
+uniform vec3 uRock, uSand;
+uniform vec2 uShift;          // The temperature and rainfall sliders.
+uniform float uLights, uLava, uSea, uTime, uAirless;
 ${AIR}
 ${NOISE}
 out vec4 colour;
+
+const float FREQUENCY[5] = float[5](${GRAIN.map((f) => f.toFixed(1)).join(', ')});
+vec4 grain(int i) { return noiseAt(uGrain[i] + vPlace * FREQUENCY[i]); }
+
 void main() {
-  vec3 p = uEye + vPlace, up = normalize(p), n = normalize(vSlope);
+  vec3 p = uEye + vPlace, up = normalize(p), flat_ = normalize(vSlope);
+  float away = length(vPlace), km = vHeight * 600.0;
+  vec4 g0 = grain(0), g1 = grain(1), g2 = grain(2), g3 = grain(3), g4 = grain(4);
+  float mottle = g0.w * 0.25 + g1.w * 0.3 + g2.w * 0.25 + g3.w * 0.2;
+
   // Slopes are drawn steeper than they are, more so from far away, or hills would hardly show.
-  n = normalize(up * dot(n, up) + (n - up * dot(n, up)) * mix(1.25, 2.4, smoothstep(0.05, 1.0, length(vPlace))));
-  vec3 c = vHeight < 0.0 ? vec3(0.32, 0.28, 0.2) : vec3(0.3, 0.27, 0.22);
-  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0);
-  float day = smoothstep(-0.15, 0.4, dot(up, uSun));
-  vec3 sky = (vec3(1.0) - exp(-uLoseAir * AIR_HEIGHT * 1.5)) * day * 0.4 * (0.7 + 0.3 * dot(n, up));
-  colour = vec4(c * (sun * SUNLIGHT / PI + sky + 0.004), 1.0);
+  float steep = length(flat_ - up * dot(flat_, up)) / max(dot(flat_, up), 0.05);
+  vec3 lean = (flat_ - up * dot(flat_, up)) * mix(1.25, 2.4, smoothstep(0.05, 1.0, away));
+  vec3 rough = g2.xyz * 0.035 * smoothstep(0.6, 0.02, away) + g3.xyz * 0.05 + g4.xyz * 0.06;
+
+  vec2 climate = clamp(vClimate + uShift, 0.0, 1.0);
+  vec4 table = texture(uBiomes, clamp(climate + vec2(0.05, 0.13) * mottle, 0.004, 0.996));
+  vec3 c = table.rgb * table.rgb;
+  float green = table.a;
+  c *= 1.0 + mottle * 0.75;
+
+  float land = smoothstep(0.0, 0.02, km);
+  // Rock shows where it is steep, and on the heights.
+  float bare = smoothstep(0.42, 0.75, steep + mottle * 0.25);
+  bare = max(bare, 0.75 * smoothstep(3.7, 6.5, km + mottle * 2.0) * (1.0 - uLava));
+  vec3 rock = uRock * (1.0 + 0.9 * mottle + 0.35 * g4.w);
+  c = mix(c, rock, bare);
+  // Snow lies where it is cold, though not on cliffs.
+  float snow = smoothstep(0.215, 0.165, climate.x + mottle * 0.07) * smoothstep(1.1, 0.6, steep) * step(0.03, climate.y + (1.0 - uLava) * 0.5) * (1.0 - uLava);
+  if (uAirless > 0.5) snow = 0.0;
+  c = mix(c, vec3(0.76, 0.8, 0.85) * (1.0 + 0.15 * mottle), snow);
+  // Beaches, and the floor of the sea.
+  if (uSea > 0.5) {
+    float shore = smoothstep(0.05, 0.012, km + mottle * 0.03) * smoothstep(0.35, 0.15, steep) * (1.0 - snow);
+    c = mix(c, uSand * (1.0 + 0.4 * mottle), max(shore * smoothstep(0.12, 0.25, climate.x), 1.0 - land));
+    if (km < 0.0) { c *= mix(0.8, 1.0, exp(km * 2.0)); green = 0.0; }
+  }
+
+  vec3 n = normalize(up * dot(flat_, up) + lean - rough * (0.4 + 1.2 * bare) * (1.0 - 0.6 * snow));
+  float high = dot(up, uSun);
+  // A hillside facing the sun is still dark once the sun has set for the place itself.
+  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0) * smoothstep(-0.06, 0.03, high);
+  float day = dayAt(p);
+  vec3 sky = skyAbove(day) * (0.65 + 0.35 * dot(n, up));
+  vec3 night = vec3(0.0022, 0.0028, 0.0042);
+  vec3 light = c * (sun * SUNLIGHT / PI + sky + night);
+
+  // Towns, brightest along the coasts of mild, green country, switched on at dusk.
+  if (uLights > 0.0 && km > 0.0) {
+    float dark = smoothstep(0.05, -0.12, high);
+    float live = smoothstep(0.3, 0.45, climate.x) * smoothstep(0.05, 0.4, green) * (1.0 - snow) * (1.0 - bare) * (0.7 + 0.35 * exp(-km * 3.0));
+    float region = smoothstep(0.62 - uLights * 0.75, 1.0 - uLights * 0.45, live * 0.55 + g0.w * 0.35 + g1.w * 0.55);
+    float dotsOfLight = smoothstep(0.05, 0.6, g2.w + 0.25) * 0.5 + pow(max(g3.w, 0.0), 2.0) * 2.0 * smoothstep(0.5, 0.05, away) + pow(max(g4.w, 0.0), 2.0) * 5.0 * smoothstep(0.05, 0.005, away);
+    light += vec3(1.0, 0.62, 0.28) * dark * region * dotsOfLight * 1.3;
+  }
+  // On lava planets the low ground is cracked open.
+  if (uLava > 0.0) {
+    float crack = pow(1.0 - min(1.0, abs(g1.w + 0.5 * g2.w + 0.25 * g3.w) * 3.0), 6.0) * smoothstep(1.6, 0.1, km + g0.w);
+    light += vec3(2.2, 0.42, 0.04) * crack * (0.7 + 0.3 * sin(uTime * 0.4 + g0.w * 9.0));
+  }
+  colour = vec4(light, 1.0);
 }`;
 
 const WHOLE_VERTEX = `
@@ -2066,13 +2214,17 @@ uniform vec3 uTake;      // How fast water swallows red, green and blue, per rad
 uniform vec3 uDeep;      // The colour that deep water throws back.
 uniform float uSea;      // 1 with a sea, 0 without
 uniform vec3 uWave[3];   // The eye in the noise block, for three sizes of waves.
+uniform vec3 uIce;       // The eye in the noise block for the edge of the sea ice.
+uniform vec3 uCrust[3];  // The same for the crust on a sea of lava.
+uniform vec2 uShift;
+uniform float uLava;
 uniform float uTime, uExposure;
 uniform int uSteps;
 ${AIR}
 ${NOISE}
 out vec4 colour;
 
-const vec3 WAVES = vec3(900.0, 5200.0, 21000.0);
+const vec3 WAVES = vec3(${WAVES.map((f) => f.toFixed(1)).join(', ')});
 
 vec3 film(vec3 x) { // Bright light turns white softly, as on film.
   x *= uExposure;
@@ -2118,6 +2270,37 @@ vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
   return mix(body, skyLight(p * 1.0002, r), mirror) + sun * spot * smoothstep(-0.02, 0.06, high);
 }
 
+const float ICE = ${ICE.toFixed(1)};
+const vec3 CRUST = vec3(${CRUST.map((f) => f.toFixed(1)).join(', ')});
+
+// Red-hot rock with dark plates of crust adrift on it.
+vec3 molten(vec3 d, float far) {
+  vec3 p = normalize(uEye + d * far);
+  float w = 0.0, a = 0.55;
+  vec3 bend = noiseAt(uCrust[0] + d * far * CRUST.x + uTime * 0.01).xyz * 0.25;
+  for (int i = 0; i < 3; i++) {
+    w += a * abs(noiseAt(uCrust[i] + d * far * CRUST[i] + bend + uTime * 0.02 * float(i + 1)).w);
+    a *= 0.6;
+  }
+  float hot = pow(clamp(1.0 - w * 2.4, 0.0, 1.0), 3.0);
+  vec3 crust = vec3(0.022, 0.014, 0.012) * (sunThrough(p) * SUNLIGHT * max(dot(p, uSun), 0.0) + 0.05);
+  return crust + vec3(3.0, 0.55, 0.05) * hot * hot + vec3(0.9, 0.09, 0.01) * hot * 0.8 + vec3(0.09, 0.008, 0.001);
+}
+
+// Pack ice. Gives how much of the sea it covers in w.
+vec4 seaIce(vec3 d, float far) {
+  vec3 p = normalize(uEye + d * far);
+  float warmth = 0.98 - 1.02 * p.y * p.y + uShift.x; // As in climate.js.
+  vec3 q = uIce + d * far * ICE;
+  float edge = noiseAt(q).w * 0.06 + noiseAt(uCrust[1] + d * far * CRUST.y).w * 0.04;
+  float cover = smoothstep(0.2, 0.17, warmth + edge);
+  if (cover <= 0.0) return vec4(0.0);
+  float leads = smoothstep(0.02, 0.09, abs(noiseAt(uCrust[1] + d * far * CRUST.y).w + 0.3 * noiseAt(uCrust[2] + d * far * CRUST.z).w));
+  float high = dot(p, uSun);
+  vec3 white = vec3(0.72, 0.8, 0.86) * (sunThrough(p) * SUNLIGHT / PI * max(high, 0.0) + skyAbove(dayAt(p)) + 0.003);
+  return vec4(white, cover * mix(0.55, 1.0, leads));
+}
+
 void main() {
   vec3 d = normalize(uForward + uRight * vAt.x * uLens.x + uUp * vAt.y * uLens.y);
   vec2 at = vAt * 0.5 + 0.5;
@@ -2129,7 +2312,12 @@ void main() {
   if (uSea > 0.0 && b < 0.0 && q > 0.0) {
     float hit = uEyeSea / (-b + sqrt(q));
     if (hit < far) {
-      light = water(d, hit, min(far, -b + sqrt(q)) - hit, light);
+      if (uLava > 0.0) light = molten(d, hit);
+      else {
+        vec4 ice = seaIce(d, hit);
+        if (ice.w < 1.0) light = water(d, hit, min(far, -b + sqrt(q)) - hit, light);
+        light = mix(light, ice.rgb, ice.w);
+      }
       far = hit;
     }
   }
@@ -2178,21 +2366,130 @@ void main() {
   // Half a step of noise hides the bands that 256 shades would show in a dark sky.
   colour = vec4(rgb + (dots(gl_FragCoord.xy + 0.5) - 0.5) / 255.0, 1.0);
 }`;
-return { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT };
+return { WAVES, ICE, CRUST, GROUND_VERTEX, GRAIN, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT };
+})();
+
+// src/planet/biomes.js
+const module16 = (() => {
+// Which landscape belongs to which warmth and rain. The names and the colours come
+// from the same table, so the page never names a forest where the picture shows sand.
+
+const { clamp } = module1;
+const { RADIUS_KM } = module5;
+
+const linear = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+/** "#rrggbb" to red, green and blue as amounts of light. */
+const colour = (hex) => [1, 3, 5].map((i) => linear(parseInt(hex.slice(i, i + 2), 16) / 255));
+
+// Rows from cold to hot: up to this warmth, then the landscapes from dry to wet,
+// each up to the given rain. The third number is how much grows there.
+const EARTH = [
+  [0.17, [[1, 'Ice sheet', '#eef3f7', 0]]],
+  [0.29, [[0.3, 'Cold desert', '#8f8778', 0.05], [1, 'Tundra', '#7d7a5c', 0.3]]],
+  [0.44, [[0.26, 'Cold steppe', '#978a66', 0.25], [1, 'Conifer forest', '#2f4a33', 0.95]]],
+  [0.68, [[0.2, 'Dry steppe', '#b09a6c', 0.2], [0.45, 'Grassland', '#74863f', 0.55], [0.75, 'Forest', '#35582b', 0.9], [1, 'Rainforest', '#234a28', 1]]],
+  [1.01, [[0.27, 'Desert', '#d3ae76', 0.03], [0.46, 'Savanna', '#a3933f', 0.45], [0.68, 'Dry forest', '#51702c', 0.8], [1, 'Jungle', '#1f4d1d', 1]]],
+];
+const DESERT = [
+  [0.17, [[1, 'Frost field', '#e3dcd4', 0]]],
+  [0.45, [[0.3, 'Gravel plain', '#8a5f45', 0], [1, 'Cold scrub', '#7c7049', 0.3]]],
+  [0.72, [[0.12, 'Red sand', '#b0633a', 0], [0.42, 'Stone desert', '#a8714a', 0], [0.72, 'Thorn scrub', '#8f7a4a', 0.35], [1, 'Oasis belt', '#5f7a35', 0.8]]],
+  [1.01, [[0.14, 'Dune sea', '#d08a4c', 0], [0.44, 'Clay desert', '#b5683c', 0], [0.72, 'Dry bush', '#98803f', 0.4], [1, 'Oasis belt', '#4e7a2e', 0.85]]],
+];
+const ICE = [
+  [0.12, [[0.4, 'Blue ice', '#bcd8ea', 0], [1, 'Ice sheet', '#eef4f8', 0]]],
+  [0.42, [[0.35, 'Wind-packed snow', '#d9e2e8', 0], [1, 'Snow field', '#f0f4f7', 0]]],
+  [0.62, [[0.4, 'Bare rock', '#6f7073', 0], [1, 'Frozen moss', '#7f8a7c', 0.25]]],
+  [1.01, [[0.4, 'Gravel plain', '#85807a', 0], [1, 'Tundra', '#6d7455', 0.4]]],
+];
+const LAVA = [
+  [0.4, [[0.3, 'Ash plain', '#4a4543', 0], [1, 'Pumice field', '#6a625c', 0]]],
+  [0.75, [[0.22, 'Black basalt', '#231f1f', 0], [0.6, 'Cinder field', '#3b2a26', 0], [1, 'Sulphur flats', '#9a8a3c', 0]]],
+  [1.01, [[0.3, 'Scorched rock', '#2c1a17', 0], [0.7, 'Red cinder', '#5a2a1e', 0], [1, 'Sulphur flats', '#ab923a', 0]]],
+];
+const BARREN = [
+  [0.45, [[0.5, 'Grey dust', '#8b8782', 0], [1, 'Pale dust', '#a5a19b', 0]]],
+  [1.01, [[0.3, 'Dark plain', '#635f5c', 0], [0.6, 'Grey dust', '#898580', 0], [1, 'Pale dust', '#a9a49d', 0]]],
+];
+// The strange planets keep Earth's pattern, with plants of another colour.
+const strange = (name, cold, dry, grass, wood, thick, sand) => [
+  [0.17, [[1, 'Ice sheet', '#eef0f7', 0]]],
+  [0.36, [[0.3, 'Cold desert', cold, 0.05], [1, `${name} lichen`, dry, 0.35]]],
+  [0.68, [[0.22, 'Crystal flats', sand, 0], [0.5, `${name} meadow`, grass, 0.6], [1, `${name} forest`, wood, 0.95]]],
+  [1.01, [[0.25, 'Strange desert', sand, 0], [0.5, `${name} meadow`, grass, 0.55], [1, `${name} jungle`, thick, 1]]],
+];
+const STRANGE = [
+  strange('Violet', '#8a7f8c', '#8d6f96', '#8b55a0', '#5b2f78', '#43215e', '#c9a9b8'),
+  strange('Scarlet', '#8f8478', '#a0704f', '#b3512f', '#7d2420', '#601a1c', '#d9c08a'),
+  strange('Turquoise', '#7f8a8a', '#5f8f86', '#3f9a8c', '#1f6a68', '#124f55', '#d6cda8'),
+  strange('Golden', '#8a8272', '#a08a4a', '#c79a2e', '#96691a', '#7a4d12', '#cbb9a6'),
+];
+
+/** The table of a kind. `look` is the number from 0 to 1 that the seed draws for its looks. */
+function biomesOf(kind, look = 0) {
+  if (kind === 'alien') return STRANGE[clamp(Math.floor(look * 4), 0, 3)];
+  return { desert: DESERT, ice: ICE, lava: LAVA, barren: BARREN }[kind] ?? EARTH;
+}
+
+/** The landscape for a warmth and a rain: { name, hex, green }. */
+function biomeAt(table, warmth, rain) {
+  const [, row] = table.find(([to]) => warmth < to) ?? table.at(-1);
+  const [, name, hex, green] = row.find(([to]) => rain < to) ?? row.at(-1);
+  return { name, hex, green };
+}
+
+/**
+ * What one sees at a place: the sea, ice on it, the shore, bare heights or the
+ * landscape from the table. The limits are those of shaders.js, without its noise.
+ */
+function placeName(look, height, warmth, rain) {
+  const km = height * RADIUS_KM;
+  if (look.hasSea && km <= 0) return look.lava ? 'Sea of lava' : warmth < 0.185 ? 'Sea ice' : km > -0.4 ? 'Shallow sea' : 'Open sea';
+  if (look.hasSea && km < 0.03 && warmth > 0.19) return 'Shore';
+  if (!look.lava && km > 5.1 && warmth > 0.19) return 'Bare heights';
+  return biomeAt(look.biomes, warmth, rain).name;
+}
+
+const TABLE_SIZE = 64;
+/**
+ * The table as a picture for the graphics card: warmth to the right, rain upwards,
+ * with soft borders. Red, green and blue are square roots of the light, so that
+ * 256 steps are enough for dark colours; alpha is how much grows.
+ */
+function paintTable(table, size = TABLE_SIZE) {
+  const raw = new Float32Array(size * size * 4);
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+    const { hex, green } = biomeAt(table, (i + 0.5) / size, (j + 0.5) / size);
+    raw.set([...colour(hex), green], (j * size + i) * 4);
+  }
+  const reach = 3, weights = Array.from({ length: 2 * reach + 1 }, (_, i) => Math.exp(-((i - reach) ** 2) / 3.2));
+  const total = weights.reduce((a, b) => a + b);
+  const blur = (from, axis) => {
+    const out = new Float32Array(from.length);
+    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) for (let w = -reach; w <= reach; w++) {
+      const at = axis === 'i' ? j * size + clamp(i + w, 0, size - 1) : clamp(j + w, 0, size - 1) * size + i;
+      for (let e = 0; e < 4; e++) out[(j * size + i) * 4 + e] += from[at * 4 + e] * weights[w + reach] / total;
+    }
+    return out;
+  };
+  const soft = blur(blur(raw, 'i'), 'j');
+  return Uint8Array.from(soft, (v, i) => Math.round(255 * (i % 4 === 3 ? v : Math.sqrt(v))));
+}
+return { colour, biomesOf, biomeAt, placeName, TABLE_SIZE, paintTable };
 })();
 
 // src/render/renderer.js
-const module16 = (() => {
+const module17 = (() => {
 // Draws the planet with WebGL2.
 
 const { createProgram, setUniforms, createTexture } = module12;
-const { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT } = module15;
+const { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT, GRAIN, WAVES, ICE, CRUST } = module15;
 const { createNoiseTexture, noiseOrigin } = module14;
+const { paintTable, TABLE_SIZE } = module16;
 const { patchTriangles, STRIDE } = module7;
 const { sub, mix, smoothstep } = module1;
 
 const POINT = ['aPlace', 'aHeight', 'aSlope', 'aClimate'];
-const WAVES = [900, 5200, 21000];
 
 class Renderer {
   constructor(gl) {
@@ -2236,6 +2533,17 @@ class Renderer {
     this.gl.deleteVertexArray(patch.array);
   }
 
+  /** The colours of the landscapes, painted again when the planet is of another kind. */
+  biomes(table) {
+    if (this.table !== table) {
+      const { gl } = this;
+      if (this.colours) gl.deleteTexture(this.colours.texture);
+      this.colours = createTexture(gl, { width: TABLE_SIZE, height: TABLE_SIZE, format: gl.RGBA8, layout: gl.RGBA, type: gl.UNSIGNED_BYTE, data: paintTable(table) });
+      this.table = table;
+    }
+    return this.colours;
+  }
+
   /** Makes the pictures that the steps in between are drawn to. */
   resize(width, height) {
     const { gl } = this;
@@ -2267,6 +2575,9 @@ class Renderer {
     const lens = { uEye: eye, uRight: look.right, uUp: look.up, uForward: look.forward, uLens: [look.wide, look.tall, look.near, look.far] };
     const sky = { uSun: sun, uScatterAir: air.scatterAir, uLoseAir: air.loseAir, uScatterHaze: air.scatterHaze, uLoseHaze: air.loseHaze };
 
+    const same = { uSea: planet.hasSea ? 1 : 0, uLava: planet.lava, uShift: planet.shift, uTime: time };
+    this.biomes(planet.biomes);
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneTarget);
     gl.viewport(0, 0, width, height);
     gl.clearColor(0, 0, 0, 0);
@@ -2275,7 +2586,9 @@ class Renderer {
     gl.disable(gl.BLEND);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.ground.program);
-    setUniforms(gl, this.ground, { ...lens, ...sky }, { uNoise: this.noise });
+    setUniforms(gl, this.ground, {
+      ...lens, ...sky, ...same, uGrain: GRAIN.flatMap((f) => noiseOrigin(eye, f)), uRock: planet.rock, uSand: planet.sand, uLights: planet.lights, uAirless: air.amount > 0 ? 0 : 1,
+    }, { uNoise: this.noise, uBiomes: this.colours });
     for (const patch of patches) {
       if (patch.points === undefined) this.upload(patch);
       gl.uniform3fv(this.ground.u.uOrigin, sub(patch.origin, eye));
@@ -2289,8 +2602,9 @@ class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.pictureTarget);
     gl.useProgram(this.sky.program);
     setUniforms(gl, this.sky, {
-      ...lens, ...sky, uEyeSea: (look.distance - 1) * (look.distance + 1), uSea: planet.hasSea ? 1 : 0,
-      uTake: planet.water.take, uDeep: planet.water.deep, uWave: WAVES.flatMap((f) => noiseOrigin(eye, f)), uTime: time, uExposure: planet.exposure * mix(1.25, 0.9, smoothstep(0.05, 1, look.distance - 1)),
+      ...lens, ...sky, ...same, uEyeSea: (look.distance - 1) * (look.distance + 1),
+      uIce: noiseOrigin(eye, ICE), uCrust: CRUST.flatMap((f) => noiseOrigin(eye, f)),
+      uTake: planet.water.take, uDeep: planet.water.deep, uWave: WAVES.flatMap((f) => noiseOrigin(eye, f)), uExposure: planet.exposure * mix(1.35, 1, smoothstep(0.05, 1, look.distance - 1)),
     }, { uScene: this.scene, uDepth: this.depth, uNoise: this.noise });
     gl.uniform1i(this.sky.u.uSteps, steps);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -2306,25 +2620,94 @@ class Renderer {
 return { Renderer };
 })();
 
+// src/planet/sun.js
+const module18 = (() => {
+// Where the sun stands. The planet is kept still and the sky turns round it, which
+// looks the same. The axis runs from pole to pole along y.
+
+const { normalize } = module1;
+
+/**
+ * hour: 0 to 24, the time at the meridian where x = 0 and z > 0.
+ * tilt: how far the axis leans towards the sun, in degrees. The season stands
+ * still: it is always the longest day in the north.
+ */
+function sunAt(hour, tilt) {
+  const turn = (hour - 12) / 24 * 2 * Math.PI, high = tilt * Math.PI / 180;
+  // The sun moves west, that is, towards smaller longitudes.
+  return [-Math.sin(turn) * Math.cos(high), Math.sin(high), Math.cos(turn) * Math.cos(high)];
+}
+
+/** Longitude in degrees, east positive, and latitude. */
+const longitude = ([x, , z]) => Math.atan2(x, z) * 180 / Math.PI;
+const latitude = (p) => Math.asin(Math.max(-1, Math.min(1, normalize(p)[1]))) * 180 / Math.PI;
+
+const wrap = (h) => ((h % 24) + 24) % 24;
+/** The time of day at a place, by its own sun. */
+const localHour = (place, hour) => wrap(hour + longitude(place) / 15);
+/** The setting that makes it `wanted` o'clock at a place. */
+const hourFor = (place, wanted) => wrap(wanted - longitude(place) / 15);
+
+/** How far the stars have turned, as a matrix from planet to sky, column by column. */
+function skyTurn(hour) {
+  const a = hour / 24 * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a);
+  return [c, 0, -s, 0, 1, 0, s, 0, c];
+}
+return { sunAt, longitude, latitude, localHour, hourFor, skyTurn };
+})();
+
 // src/render/palette.js
-const module17 = (() => {
+const module19 = (() => {
 // The look of a planet, worked out once for each change of its settings.
 
 const { airOf } = module13;
+const { biomesOf, colour } = module16;
 const { createRandom, hashText } = module3;
 
+// take: how fast the sea swallows red, green and blue, per radius of depth.
+// deep: the colour that comes back out of deep water.
 const WATER = { take: [5200, 1500, 900], deep: [0.0035, 0.018, 0.05] };
+const SEAS = {
+  terra: WATER,
+  ocean: { take: [4200, 900, 650], deep: [0.002, 0.03, 0.062] },
+  desert: { take: [3000, 1500, 2100], deep: [0.012, 0.036, 0.034] },
+  ice: { take: [4500, 1500, 1000], deep: [0.008, 0.026, 0.045] },
+  lava: { take: [9000, 9000, 9000], deep: [0.02, 0.008, 0.005] },
+  barren: WATER,
+};
+const STRANGE_SEAS = [
+  { take: [2400, 4200, 1500], deep: [0.028, 0.008, 0.045] },
+  { take: [5000, 1100, 2400], deep: [0.004, 0.04, 0.026] },
+  { take: [1500, 2400, 4200], deep: [0.05, 0.022, 0.008] },
+  { take: [4400, 1200, 900], deep: [0.004, 0.034, 0.056] },
+];
+// Bare rock, sand at the shore and on the sea floor, by kind.
+const STONE = {
+  terra: ['#6b625a', '#cbb58a'], ocean: ['#6d6459', '#ddcda4'], desert: ['#8a4f35', '#c98f5c'], ice: ['#5f666e', '#a7a9a4'],
+  lava: ['#2a2322', '#1c1716'], alien: ['#6a5f68', '#cdb9a2'], barren: ['#6f6b67', '#8a8682'],
+};
 
 function lookOf(settings) {
   const random = createRandom(hashText(`${settings.seed}/look`));
   const strange = random();
-  return { air: airOf(settings, strange), water: WATER, hasSea: settings.sea > 0, exposure: 1 };
+  const [rock, sand] = STONE[settings.kind];
+  return {
+    air: airOf(settings, strange),
+    water: settings.kind === 'alien' ? STRANGE_SEAS[Math.floor(strange * 4)] : SEAS[settings.kind],
+    lava: settings.kind === 'lava' ? 1 : 0,
+    hasSea: settings.sea > 0,
+    biomes: biomesOf(settings.kind, strange),
+    rock: colour(rock), sand: colour(sand),
+    shift: [settings.temp / 100, settings.wet / 100],
+    lights: settings.lights / 100,
+    exposure: 1,
+  };
 }
 return { lookOf };
 })();
 
 // src/app/input.js
-const module18 = (() => {
+const module20 = (() => {
 // Turns the mouse, fingers and wheel into movements of the camera.
 
 const { clamp } = module1;
@@ -2396,15 +2779,16 @@ return { listenToPointers };
 })();
 
 // src/app/app.js
-const module19 = (() => {
+const module21 = (() => {
 // The running program: one planet, one camera, one picture after another.
 
 const { Orbit, lookFrom, surface } = module2;
 const { World } = module10;
 const { Maker } = module11;
-const { Renderer } = module16;
-const { lookOf } = module17;
-const { listenToPointers } = module18;
+const { Renderer } = module17;
+const { sunAt } = module18;
+const { lookOf } = module19;
+const { listenToPointers } = module20;
 const { normalize } = module1;
 
 const TURN = 0.006; // Radians for one pixel of turning.
@@ -2429,6 +2813,7 @@ class App {
       zoom: (factor) => this.orbit.zoom(factor),
       spin: (angle) => this.orbit.spin(angle),
     });
+    this.hour = 14;
     this.last = 0;
   }
 
@@ -2446,15 +2831,15 @@ class App {
     const look = lookFrom(pose, width, height, surface(terrain, normalize(pose.position)), terrain);
     this.pixel = look.pixel * ratio; // The angle of one pixel of the page.
     const patches = world.frame(look, 6, () => performance.now());
-    this.renderer.draw({ look, patches, sun: normalize([0.7, 0.35, 0.6]), planet: lookOf(world.current.settings), time: time / 1000, width, height });
+    this.renderer.draw({ look, patches, sun: sunAt(this.hour, world.current.settings.tilt), planet: lookOf(world.current.settings), time: time / 1000, width, height });
   }
 }
 return { App };
 })();
 
 // src/app/main.js
-const module20 = (() => {
-const { App } = module19;
+const module22 = (() => {
+const { App } = module21;
 const { settingsFromSeed } = module5;
 
 const canvas = document.getElementById('planet');

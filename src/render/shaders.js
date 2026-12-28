@@ -4,6 +4,11 @@
 import { AIR } from './air.js';
 import { NOISE } from './noise3d.js';
 
+// How many waves of noise fit on one planet radius: water, the edge of the ice, lava.
+export const WAVES = [900, 5200, 21000];
+export const ICE = 14;
+export const CRUST = [23, 170, 1300];
+
 const LENS = `
 uniform vec3 uEye;    // The camera, from the centre of the planet.
 uniform vec3 uRight, uUp, uForward;
@@ -24,21 +29,81 @@ void main() {
   gl_Position = vec4(dot(p, uRight) / uLens.x, dot(p, uUp) / uLens.y, ((f + n) * z - 2.0 * f * n) / (f - n), z);
 }`;
 
+// The grain of the ground is read at these frequencies, from regions down to stones.
+export const GRAIN = [9, 61, 420, 3300, 26000];
+
 export const GROUND_FRAGMENT = `
 in vec3 vPlace; in vec3 vSlope; in float vHeight; in vec2 vClimate;
 uniform vec3 uEye;
+uniform vec3 uGrain[5];       // The eye in the noise block, for each size of grain.
+uniform sampler2D uBiomes;
+uniform vec3 uRock, uSand;
+uniform vec2 uShift;          // The temperature and rainfall sliders.
+uniform float uLights, uLava, uSea, uTime, uAirless;
 ${AIR}
 ${NOISE}
 out vec4 colour;
+
+const float FREQUENCY[5] = float[5](${GRAIN.map((f) => f.toFixed(1)).join(', ')});
+vec4 grain(int i) { return noiseAt(uGrain[i] + vPlace * FREQUENCY[i]); }
+
 void main() {
-  vec3 p = uEye + vPlace, up = normalize(p), n = normalize(vSlope);
+  vec3 p = uEye + vPlace, up = normalize(p), flat_ = normalize(vSlope);
+  float away = length(vPlace), km = vHeight * 600.0;
+  vec4 g0 = grain(0), g1 = grain(1), g2 = grain(2), g3 = grain(3), g4 = grain(4);
+  float mottle = g0.w * 0.25 + g1.w * 0.3 + g2.w * 0.25 + g3.w * 0.2;
+
   // Slopes are drawn steeper than they are, more so from far away, or hills would hardly show.
-  n = normalize(up * dot(n, up) + (n - up * dot(n, up)) * mix(1.25, 2.4, smoothstep(0.05, 1.0, length(vPlace))));
-  vec3 c = vHeight < 0.0 ? vec3(0.32, 0.28, 0.2) : vec3(0.3, 0.27, 0.22);
-  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0);
-  float day = smoothstep(-0.15, 0.4, dot(up, uSun));
-  vec3 sky = (vec3(1.0) - exp(-uLoseAir * AIR_HEIGHT * 1.5)) * day * 0.4 * (0.7 + 0.3 * dot(n, up));
-  colour = vec4(c * (sun * SUNLIGHT / PI + sky + 0.004), 1.0);
+  float steep = length(flat_ - up * dot(flat_, up)) / max(dot(flat_, up), 0.05);
+  vec3 lean = (flat_ - up * dot(flat_, up)) * mix(1.25, 2.4, smoothstep(0.05, 1.0, away));
+  vec3 rough = g2.xyz * 0.035 * smoothstep(0.6, 0.02, away) + g3.xyz * 0.05 + g4.xyz * 0.06;
+
+  vec2 climate = clamp(vClimate + uShift, 0.0, 1.0);
+  vec4 table = texture(uBiomes, clamp(climate + vec2(0.05, 0.13) * mottle, 0.004, 0.996));
+  vec3 c = table.rgb * table.rgb;
+  float green = table.a;
+  c *= 1.0 + mottle * 0.75;
+
+  float land = smoothstep(0.0, 0.02, km);
+  // Rock shows where it is steep, and on the heights.
+  float bare = smoothstep(0.42, 0.75, steep + mottle * 0.25);
+  bare = max(bare, 0.75 * smoothstep(3.7, 6.5, km + mottle * 2.0) * (1.0 - uLava));
+  vec3 rock = uRock * (1.0 + 0.9 * mottle + 0.35 * g4.w);
+  c = mix(c, rock, bare);
+  // Snow lies where it is cold, though not on cliffs.
+  float snow = smoothstep(0.215, 0.165, climate.x + mottle * 0.07) * smoothstep(1.1, 0.6, steep) * step(0.03, climate.y + (1.0 - uLava) * 0.5) * (1.0 - uLava);
+  if (uAirless > 0.5) snow = 0.0;
+  c = mix(c, vec3(0.76, 0.8, 0.85) * (1.0 + 0.15 * mottle), snow);
+  // Beaches, and the floor of the sea.
+  if (uSea > 0.5) {
+    float shore = smoothstep(0.05, 0.012, km + mottle * 0.03) * smoothstep(0.35, 0.15, steep) * (1.0 - snow);
+    c = mix(c, uSand * (1.0 + 0.4 * mottle), max(shore * smoothstep(0.12, 0.25, climate.x), 1.0 - land));
+    if (km < 0.0) { c *= mix(0.8, 1.0, exp(km * 2.0)); green = 0.0; }
+  }
+
+  vec3 n = normalize(up * dot(flat_, up) + lean - rough * (0.4 + 1.2 * bare) * (1.0 - 0.6 * snow));
+  float high = dot(up, uSun);
+  // A hillside facing the sun is still dark once the sun has set for the place itself.
+  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0) * smoothstep(-0.06, 0.03, high);
+  float day = dayAt(p);
+  vec3 sky = skyAbove(day) * (0.65 + 0.35 * dot(n, up));
+  vec3 night = vec3(0.0022, 0.0028, 0.0042);
+  vec3 light = c * (sun * SUNLIGHT / PI + sky + night);
+
+  // Towns, brightest along the coasts of mild, green country, switched on at dusk.
+  if (uLights > 0.0 && km > 0.0) {
+    float dark = smoothstep(0.05, -0.12, high);
+    float live = smoothstep(0.3, 0.45, climate.x) * smoothstep(0.05, 0.4, green) * (1.0 - snow) * (1.0 - bare) * (0.7 + 0.35 * exp(-km * 3.0));
+    float region = smoothstep(0.62 - uLights * 0.75, 1.0 - uLights * 0.45, live * 0.55 + g0.w * 0.35 + g1.w * 0.55);
+    float dotsOfLight = smoothstep(0.05, 0.6, g2.w + 0.25) * 0.5 + pow(max(g3.w, 0.0), 2.0) * 2.0 * smoothstep(0.5, 0.05, away) + pow(max(g4.w, 0.0), 2.0) * 5.0 * smoothstep(0.05, 0.005, away);
+    light += vec3(1.0, 0.62, 0.28) * dark * region * dotsOfLight * 1.3;
+  }
+  // On lava planets the low ground is cracked open.
+  if (uLava > 0.0) {
+    float crack = pow(1.0 - min(1.0, abs(g1.w + 0.5 * g2.w + 0.25 * g3.w) * 3.0), 6.0) * smoothstep(1.6, 0.1, km + g0.w);
+    light += vec3(2.2, 0.42, 0.04) * crack * (0.7 + 0.3 * sin(uTime * 0.4 + g0.w * 9.0));
+  }
+  colour = vec4(light, 1.0);
 }`;
 
 export const WHOLE_VERTEX = `
@@ -57,13 +122,17 @@ uniform vec3 uTake;      // How fast water swallows red, green and blue, per rad
 uniform vec3 uDeep;      // The colour that deep water throws back.
 uniform float uSea;      // 1 with a sea, 0 without
 uniform vec3 uWave[3];   // The eye in the noise block, for three sizes of waves.
+uniform vec3 uIce;       // The eye in the noise block for the edge of the sea ice.
+uniform vec3 uCrust[3];  // The same for the crust on a sea of lava.
+uniform vec2 uShift;
+uniform float uLava;
 uniform float uTime, uExposure;
 uniform int uSteps;
 ${AIR}
 ${NOISE}
 out vec4 colour;
 
-const vec3 WAVES = vec3(900.0, 5200.0, 21000.0);
+const vec3 WAVES = vec3(${WAVES.map((f) => f.toFixed(1)).join(', ')});
 
 vec3 film(vec3 x) { // Bright light turns white softly, as on film.
   x *= uExposure;
@@ -109,6 +178,37 @@ vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
   return mix(body, skyLight(p * 1.0002, r), mirror) + sun * spot * smoothstep(-0.02, 0.06, high);
 }
 
+const float ICE = ${ICE.toFixed(1)};
+const vec3 CRUST = vec3(${CRUST.map((f) => f.toFixed(1)).join(', ')});
+
+// Red-hot rock with dark plates of crust adrift on it.
+vec3 molten(vec3 d, float far) {
+  vec3 p = normalize(uEye + d * far);
+  float w = 0.0, a = 0.55;
+  vec3 bend = noiseAt(uCrust[0] + d * far * CRUST.x + uTime * 0.01).xyz * 0.25;
+  for (int i = 0; i < 3; i++) {
+    w += a * abs(noiseAt(uCrust[i] + d * far * CRUST[i] + bend + uTime * 0.02 * float(i + 1)).w);
+    a *= 0.6;
+  }
+  float hot = pow(clamp(1.0 - w * 2.4, 0.0, 1.0), 3.0);
+  vec3 crust = vec3(0.022, 0.014, 0.012) * (sunThrough(p) * SUNLIGHT * max(dot(p, uSun), 0.0) + 0.05);
+  return crust + vec3(3.0, 0.55, 0.05) * hot * hot + vec3(0.9, 0.09, 0.01) * hot * 0.8 + vec3(0.09, 0.008, 0.001);
+}
+
+// Pack ice. Gives how much of the sea it covers in w.
+vec4 seaIce(vec3 d, float far) {
+  vec3 p = normalize(uEye + d * far);
+  float warmth = 0.98 - 1.02 * p.y * p.y + uShift.x; // As in climate.js.
+  vec3 q = uIce + d * far * ICE;
+  float edge = noiseAt(q).w * 0.06 + noiseAt(uCrust[1] + d * far * CRUST.y).w * 0.04;
+  float cover = smoothstep(0.2, 0.17, warmth + edge);
+  if (cover <= 0.0) return vec4(0.0);
+  float leads = smoothstep(0.02, 0.09, abs(noiseAt(uCrust[1] + d * far * CRUST.y).w + 0.3 * noiseAt(uCrust[2] + d * far * CRUST.z).w));
+  float high = dot(p, uSun);
+  vec3 white = vec3(0.72, 0.8, 0.86) * (sunThrough(p) * SUNLIGHT / PI * max(high, 0.0) + skyAbove(dayAt(p)) + 0.003);
+  return vec4(white, cover * mix(0.55, 1.0, leads));
+}
+
 void main() {
   vec3 d = normalize(uForward + uRight * vAt.x * uLens.x + uUp * vAt.y * uLens.y);
   vec2 at = vAt * 0.5 + 0.5;
@@ -120,7 +220,12 @@ void main() {
   if (uSea > 0.0 && b < 0.0 && q > 0.0) {
     float hit = uEyeSea / (-b + sqrt(q));
     if (hit < far) {
-      light = water(d, hit, min(far, -b + sqrt(q)) - hit, light);
+      if (uLava > 0.0) light = molten(d, hit);
+      else {
+        vec4 ice = seaIce(d, hit);
+        if (ice.w < 1.0) light = water(d, hit, min(far, -b + sqrt(q)) - hit, light);
+        light = mix(light, ice.rgb, ice.w);
+      }
       far = hit;
     }
   }

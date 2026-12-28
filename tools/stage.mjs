@@ -5,6 +5,7 @@ import createGL from 'gl';
 import sharp from 'sharp';
 import { Terrain } from '../src/planet/terrain.js';
 import { buildPatch } from '../src/planet/patch.js';
+import { createClimate } from '../src/planet/climate.js';
 import { Ground } from '../src/planet/ground.js';
 import { normalize } from '../src/core/math.js';
 import { lookFrom } from '../src/planet/camera.js';
@@ -32,11 +33,12 @@ export class Stage {
     const d = Math.hypot(...pose.position);
     const under = Math.max(terrain.hasSea ? 0 : -1, terrain.height(...pose.position.map((v) => v / d)));
     const look = lookFrom(pose, width, height, under, terrain);
+    const climate = createClimate(this.settings);
     let picked;
     for (;;) {
       picked = ground.select({ ...look, cell });
       if (!picked.want.length) break;
-      for (const w of picked.want) ground.put(w.face, w.level, w.i, w.j, buildPatch(terrain, () => [0, 0], w.face, w.level, w.i, w.j));
+      for (const w of picked.want) ground.put(w.face, w.level, w.i, w.j, buildPatch(terrain, climate, w.face, w.level, w.i, w.j));
     }
     this.patches = picked.draw.length;
     this.renderer.draw({ look, patches: picked.draw, sun: normalize(sun), planet: lookOf(this.settings), width, height, ...more });

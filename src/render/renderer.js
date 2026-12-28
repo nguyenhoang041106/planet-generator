@@ -1,13 +1,13 @@
 // Draws the planet with WebGL2.
 
 import { createProgram, setUniforms, createTexture } from './gl.js';
-import { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT } from './shaders.js';
+import { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT, GRAIN, WAVES, ICE, CRUST } from './shaders.js';
 import { createNoiseTexture, noiseOrigin } from './noise3d.js';
+import { paintTable, TABLE_SIZE } from '../planet/biomes.js';
 import { patchTriangles, STRIDE } from '../planet/patch.js';
 import { sub, mix, smoothstep } from '../core/math.js';
 
 const POINT = ['aPlace', 'aHeight', 'aSlope', 'aClimate'];
-const WAVES = [900, 5200, 21000];
 
 export class Renderer {
   constructor(gl) {
@@ -51,6 +51,17 @@ export class Renderer {
     this.gl.deleteVertexArray(patch.array);
   }
 
+  /** The colours of the landscapes, painted again when the planet is of another kind. */
+  biomes(table) {
+    if (this.table !== table) {
+      const { gl } = this;
+      if (this.colours) gl.deleteTexture(this.colours.texture);
+      this.colours = createTexture(gl, { width: TABLE_SIZE, height: TABLE_SIZE, format: gl.RGBA8, layout: gl.RGBA, type: gl.UNSIGNED_BYTE, data: paintTable(table) });
+      this.table = table;
+    }
+    return this.colours;
+  }
+
   /** Makes the pictures that the steps in between are drawn to. */
   resize(width, height) {
     const { gl } = this;
@@ -82,6 +93,9 @@ export class Renderer {
     const lens = { uEye: eye, uRight: look.right, uUp: look.up, uForward: look.forward, uLens: [look.wide, look.tall, look.near, look.far] };
     const sky = { uSun: sun, uScatterAir: air.scatterAir, uLoseAir: air.loseAir, uScatterHaze: air.scatterHaze, uLoseHaze: air.loseHaze };
 
+    const same = { uSea: planet.hasSea ? 1 : 0, uLava: planet.lava, uShift: planet.shift, uTime: time };
+    this.biomes(planet.biomes);
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneTarget);
     gl.viewport(0, 0, width, height);
     gl.clearColor(0, 0, 0, 0);
@@ -90,7 +104,9 @@ export class Renderer {
     gl.disable(gl.BLEND);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.ground.program);
-    setUniforms(gl, this.ground, { ...lens, ...sky }, { uNoise: this.noise });
+    setUniforms(gl, this.ground, {
+      ...lens, ...sky, ...same, uGrain: GRAIN.flatMap((f) => noiseOrigin(eye, f)), uRock: planet.rock, uSand: planet.sand, uLights: planet.lights, uAirless: air.amount > 0 ? 0 : 1,
+    }, { uNoise: this.noise, uBiomes: this.colours });
     for (const patch of patches) {
       if (patch.points === undefined) this.upload(patch);
       gl.uniform3fv(this.ground.u.uOrigin, sub(patch.origin, eye));
@@ -104,8 +120,9 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.pictureTarget);
     gl.useProgram(this.sky.program);
     setUniforms(gl, this.sky, {
-      ...lens, ...sky, uEyeSea: (look.distance - 1) * (look.distance + 1), uSea: planet.hasSea ? 1 : 0,
-      uTake: planet.water.take, uDeep: planet.water.deep, uWave: WAVES.flatMap((f) => noiseOrigin(eye, f)), uTime: time, uExposure: planet.exposure * mix(1.25, 0.9, smoothstep(0.05, 1, look.distance - 1)),
+      ...lens, ...sky, ...same, uEyeSea: (look.distance - 1) * (look.distance + 1),
+      uIce: noiseOrigin(eye, ICE), uCrust: CRUST.flatMap((f) => noiseOrigin(eye, f)),
+      uTake: planet.water.take, uDeep: planet.water.deep, uWave: WAVES.flatMap((f) => noiseOrigin(eye, f)), uExposure: planet.exposure * mix(1.35, 1, smoothstep(0.05, 1, look.distance - 1)),
     }, { uScene: this.scene, uDepth: this.depth, uNoise: this.noise });
     gl.uniform1i(this.sky.u.uSteps, steps);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
