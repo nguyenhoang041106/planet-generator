@@ -6,7 +6,9 @@ import sharp from 'sharp';
 import { Terrain } from '../src/planet/terrain.js';
 import { buildPatch } from '../src/planet/patch.js';
 import { Ground } from '../src/planet/ground.js';
+import { normalize } from '../src/core/math.js';
 import { lookFrom } from '../src/planet/camera.js';
+import { lookOf } from '../src/render/palette.js';
 import { Renderer } from '../src/render/renderer.js';
 
 export const openGL = (width, height) => createGL(width, height, { preserveDrawingBuffer: true, antialias: false }, { contextType: 'webgl2' });
@@ -37,7 +39,7 @@ export class Stage {
       for (const w of picked.want) ground.put(w.face, w.level, w.i, w.j, buildPatch(terrain, () => [0, 0], w.face, w.level, w.i, w.j));
     }
     this.patches = picked.draw.length;
-    this.renderer.draw({ look, patches: picked.draw, sun, width, height, ...more });
+    this.renderer.draw({ look, patches: picked.draw, sun: normalize(sun), planet: lookOf(this.settings), width, height, ...more });
     const { gl } = this;
     const error = gl.getError();
     if (error) throw new Error(`WebGL error ${error}`);

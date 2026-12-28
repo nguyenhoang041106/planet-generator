@@ -4,6 +4,7 @@ import { Orbit, lookFrom, surface } from '../planet/camera.js';
 import { World } from '../planet/world.js';
 import { Maker } from '../planet/maker.js';
 import { Renderer } from '../render/renderer.js';
+import { lookOf } from '../render/palette.js';
 import { listenToPointers } from './input.js';
 import { normalize } from '../core/math.js';
 
@@ -46,6 +47,6 @@ export class App {
     const look = lookFrom(pose, width, height, surface(terrain, normalize(pose.position)), terrain);
     this.pixel = look.pixel * ratio; // The angle of one pixel of the page.
     const patches = world.frame(look, 6, () => performance.now());
-    this.renderer.draw({ look, patches, sun: normalize([0.7, 0.35, 0.6]), width, height });
+    this.renderer.draw({ look, patches, sun: normalize([0.7, 0.35, 0.6]), planet: lookOf(world.current.settings), time: time / 1000, width, height });
   }
 }

@@ -33,7 +33,7 @@ export function createProgram(gl, name, vertex, fragment, attributes = []) {
   return { program, u };
 }
 
-/** Sets uniforms: numbers, or arrays of 2, 3, 4 or 9 numbers. Textures are bound to units in order. */
+/** Sets uniforms: numbers, or arrays of 2, 3 or 4. Longer ones are a matrix if the name starts with m, or else a list of vectors. Textures are bound to units in order. */
 export function setUniforms(gl, { u }, values, textures = {}) {
   for (const [name, value] of Object.entries(values)) {
     const place = u[name];
@@ -42,7 +42,8 @@ export function setUniforms(gl, { u }, values, textures = {}) {
     else if (value.length === 2) gl.uniform2fv(place, value);
     else if (value.length === 3) gl.uniform3fv(place, value);
     else if (value.length === 4) gl.uniform4fv(place, value);
-    else gl.uniformMatrix3fv(place, false, value);
+    else if (name.startsWith('m')) gl.uniformMatrix3fv(place, false, value);
+    else gl.uniform3fv(place, value);
   }
   let unit = 0;
   for (const [name, { target, texture }] of Object.entries(textures)) {

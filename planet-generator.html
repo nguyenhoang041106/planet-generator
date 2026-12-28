@@ -1754,7 +1754,7 @@ function createProgram(gl, name, vertex, fragment, attributes = []) {
   return { program, u };
 }
 
-/** Sets uniforms: numbers, or arrays of 2, 3, 4 or 9 numbers. Textures are bound to units in order. */
+/** Sets uniforms: numbers, or arrays of 2, 3 or 4. Longer ones are a matrix if the name starts with m, or else a list of vectors. Textures are bound to units in order. */
 function setUniforms(gl, { u }, values, textures = {}) {
   for (const [name, value] of Object.entries(values)) {
     const place = u[name];
@@ -1763,7 +1763,8 @@ function setUniforms(gl, { u }, values, textures = {}) {
     else if (value.length === 2) gl.uniform2fv(place, value);
     else if (value.length === 3) gl.uniform3fv(place, value);
     else if (value.length === 4) gl.uniform4fv(place, value);
-    else gl.uniformMatrix3fv(place, false, value);
+    else if (name.startsWith('m')) gl.uniformMatrix3fv(place, false, value);
+    else gl.uniform3fv(place, value);
   }
   let unit = 0;
   for (const [name, { target, texture }] of Object.entries(textures)) {
@@ -1788,15 +1789,241 @@ function createTexture(gl, { width, height, format, layout, type, data = null, f
 return { createProgram, setUniforms, createTexture };
 })();
 
-// src/render/shaders.js
+// src/render/air.js
 const module13 = (() => {
-// The programs that run on the graphics card.
+// The atmosphere: how much light it scatters and takes away. Two kinds of matter
+// count, thin air (Rayleigh) and haze (Mie). Both thin out with height.
+
+const { clamp } = module1;
+
+/** Height, in planet radii, over which air and haze become e times thinner. */
+const AIR_HEIGHT = 0.02, HAZE_HEIGHT = 0.005;
+/** Above this distance from the centre there is no air worth counting. */
+const AIR_TOP = 1.14;
+/** Haze throws light mostly forwards; 0 would be evenly, 1 straight on. */
+const HAZE_FORWARD = 0.76;
+const SUNLIGHT = 4.2;
+/** Light that is scattered several times is not followed. This share of the sunlight stands in for it. */
+const MORE = 0.045;
+
+// For each kind of planet: how thick the air is, looking straight up, for red,
+// green and blue light, and the same for haze.
+const EARTH = [0.066, 0.15, 0.36];
+const KIND_AIR = {
+  terra: { air: EARTH, haze: [0.018, 0.018, 0.018] },
+  ocean: { air: EARTH, haze: [0.05, 0.05, 0.05] },
+  desert: { air: [0.16, 0.13, 0.1], haze: [0.1, 0.08, 0.055] },
+  ice: { air: [0.06, 0.13, 0.25], haze: [0.04, 0.045, 0.05] },
+  lava: { air: [0.22, 0.09, 0.05], haze: [0.12, 0.07, 0.04] },
+  barren: { air: EARTH, haze: [0.03, 0.03, 0.03] },
+};
+// The strange planets take one of these at random.
+const STRANGE = [
+  { air: [0.3, 0.1, 0.26], haze: [0.06, 0.04, 0.06] },
+  { air: [0.07, 0.3, 0.14], haze: [0.04, 0.06, 0.04] },
+  { air: [0.32, 0.22, 0.07], haze: [0.07, 0.06, 0.04] },
+  { air: [0.06, 0.26, 0.32], haze: [0.04, 0.05, 0.06] },
+];
+
+/** The numbers for one planet, per radius of path at the ground. `look` is a number from 0 to 1 drawn from the seed. */
+function airOf(settings, look = 0) {
+  const { air, haze } = settings.kind === 'alien' ? STRANGE[clamp(Math.floor(look * 4), 0, 3)] : KIND_AIR[settings.kind];
+  const amount = settings.air / 100;
+  return {
+    amount,
+    scatterAir: air.map((v) => v * amount / AIR_HEIGHT),
+    // Ozone takes some orange light away and keeps the sky blue after sunset.
+    loseAir: air.map((v, i) => (v + [0.008, 0.024, 0.001][i]) * amount / AIR_HEIGHT),
+    scatterHaze: haze.map((v) => v * amount / HAZE_HEIGHT),
+    loseHaze: haze.map((v) => v * 1.11 * amount / HAZE_HEIGHT),
+  };
+}
+
+/**
+ * How much matter a ray meets on its way out to space, compared with going
+ * straight up from the ground: Chapman's function, in the short form by
+ * Christian Schüler. `x` is the planet radius and `h` the height of the start,
+ * both in units of the height over which the matter thins out.
+ */
+function chapman(x, h, cos) {
+  const c = Math.sqrt(1.5707963 * (x + h));
+  if (cos >= 0) return c / ((c - 1) * cos + 1) * Math.exp(-h);
+  // Looking down: the whole ray through the lowest point, less the part behind the start.
+  const low = Math.sqrt(1 - cos * cos) * (x + h);
+  return 2 * Math.sqrt(1.5707963 * low) * Math.exp(Math.min(x - low, 60)) - c / ((c - 1) * -cos + 1) * Math.exp(-h);
+}
+
+/** The same in the language of the graphics card, with the sum along a ray. */
+const AIR = `
+const float AIR_HEIGHT = ${AIR_HEIGHT}, HAZE_HEIGHT = ${HAZE_HEIGHT}, AIR_TOP = ${AIR_TOP}, SUNLIGHT = ${SUNLIGHT.toFixed(2)};
+const float MORE = ${MORE};
+const float PI = 3.14159265;
+uniform vec3 uScatterAir, uLoseAir, uScatterHaze, uLoseHaze, uSun;
+float chapman(float x, float h, float c) {
+  float s = sqrt(1.5707963 * (x + h));
+  float up = s / ((s - 1.0) * abs(c) + 1.0) * exp(-h);
+  if (c >= 0.0) return up;
+  float low = sqrt(max(0.0, 1.0 - c * c)) * (x + h);
+  return 2.0 * sqrt(1.5707963 * low) * exp(min(x - low, 60.0)) - up;
+}
+// The share of sunlight that reaches a point. It is zero in the shadow of the planet.
+vec3 sunThrough(vec3 p) {
+  float r = length(p), c = dot(p, uSun) / r, h = max(r - 1.0, 0.0);
+  float a = chapman(1.0 / AIR_HEIGHT, h / AIR_HEIGHT, c) * AIR_HEIGHT, b = chapman(1.0 / HAZE_HEIGHT, h / HAZE_HEIGHT, c) * HAZE_HEIGHT;
+  return exp(-(uLoseAir * a + uLoseHaze * b));
+}
+// From 0 at night to 1 by day, with a soft dusk between.
+float dayAt(vec3 p) { return smoothstep(-0.12, 0.45, dot(normalize(p), uSun)); }
+// Distances at which a ray enters and leaves a ball round the centre; x > y if it misses.
+vec2 ball(vec3 o, vec3 d, float r) {
+  float b = dot(o, d), q = b * b - dot(o, o) + r * r;
+  if (q < 0.0) return vec2(1.0, -1.0);
+  q = sqrt(q);
+  return vec2(-b - q, -b + q);
+}
+// Light scattered towards the eye between two distances. through: what is left of the light from behind.
+// dense: 0 spreads the steps evenly, 1 puts more of them near the start, -1 near the end.
+vec3 scatter(vec3 o, vec3 d, float from, float to, int steps, float shift, float dense, out vec3 through) {
+  vec3 sumAir = vec3(0.0), sumHaze = vec3(0.0), sumMore = vec3(0.0);
+  float a = 0.0, b = 0.0, last = from;
+  float n = float(steps);
+  for (int i = 0; i < steps; i++) {
+    float e = float(i + 1) / n, m = (float(i) + shift) / n;
+    if (dense > 0.0) { e *= e; m *= m; } else if (dense < 0.0) { e = 1.0 - (1.0 - e) * (1.0 - e); m = 1.0 - (1.0 - m) * (1.0 - m); }
+    float end = from + (to - from) * e;
+    vec3 p = o + d * (from + (to - from) * m);
+    float h = max(length(p) - 1.0, 0.0), part = end - last;
+    last = end;
+    float x = exp(-h / AIR_HEIGHT) * part, y = exp(-h / HAZE_HEIGHT) * part;
+    vec3 left = exp(-(uLoseAir * (a + 0.5 * x) + uLoseHaze * (b + 0.5 * y))) * sunThrough(p);
+    sumAir += left * x; sumHaze += left * y;
+    // Light that was thrown about more than once: even on all sides, wherever it is day.
+    sumMore += exp(-(uLoseAir * (a + 0.5 * x) + uLoseHaze * (b + 0.5 * y))) * (uScatterAir * x + uScatterHaze * y) * dayAt(p);
+    a += x; b += y;
+  }
+  through = exp(-(uLoseAir * a + uLoseHaze * b));
+  float c = dot(d, uSun), g = ${HAZE_FORWARD.toFixed(2)};
+  float thin = 3.0 / (16.0 * PI) * (1.0 + c * c);
+  float thick = 3.0 / (8.0 * PI) * (1.0 - g * g) * (1.0 + c * c) / ((2.0 + g * g) * pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5));
+  return SUNLIGHT * (sumAir * uScatterAir * thin + sumHaze * uScatterHaze * thick + sumMore * MORE);
+}
+`;
+return { AIR_HEIGHT, AIR_TOP, HAZE_FORWARD, SUNLIGHT, MORE, airOf, chapman, AIR };
+})();
+
+// src/render/noise3d.js
+const module14 = (() => {
+// A block of noise that repeats on all sides, for the graphics card. Waves,
+// clouds and the fine grain of the ground are all read from it.
+
+const { createRandom } = module3;
+
+const NOISE_SIZE = 64;
+/** The block holds this many waves along a side, so it repeats after this distance. */
+const NOISE_PERIOD = 8;
+
+/** Four numbers for each point: the slope in x, y and z, then the value, about -1 to 1. */
+function makeNoiseBlock(size = NOISE_SIZE, period = NOISE_PERIOD) {
+  const random = createRandom(20260104);
+  // A random direction for every corner of the lattice.
+  const corner = new Float32Array(period ** 3 * 3);
+  for (let i = 0; i < corner.length; i += 3) {
+    let x, y, z, l;
+    do { x = random() * 2 - 1; y = random() * 2 - 1; z = random() * 2 - 1; l = Math.hypot(x, y, z); } while (l > 1 || l < 0.1);
+    corner[i] = x / l; corner[i + 1] = y / l; corner[i + 2] = z / l;
+  }
+  const values = new Float32Array(size ** 3);
+  // Along one axis everything repeats, so the weights are worked out once.
+  const cell = [], part = [], ease = [];
+  for (let i = 0; i < size; i++) {
+    const u = i / size * period, f = u - Math.floor(u);
+    cell.push(Math.floor(u)); part.push(f); ease.push(f * f * f * (f * (f * 6 - 15) + 10));
+  }
+  const at = (i, j, k) => ((i % period) + (j % period) * period + (k % period) * period * period) * 3;
+  const reach = (c, x, y, z) => corner[c] * x + corner[c + 1] * y + corner[c + 2] * z;
+  for (let k = 0, n = 0; k < size; k++) {
+    for (let j = 0; j < size; j++) {
+      for (let i = 0; i < size; i++, n++) {
+        const a = cell[i], b = cell[j], c = cell[k], x = part[i], y = part[j], z = part[k];
+        const u = ease[i], v = ease[j], w = ease[k];
+        const x00 = (1 - u) * reach(at(a, b, c), x, y, z) + u * reach(at(a + 1, b, c), x - 1, y, z);
+        const x10 = (1 - u) * reach(at(a, b + 1, c), x, y - 1, z) + u * reach(at(a + 1, b + 1, c), x - 1, y - 1, z);
+        const x01 = (1 - u) * reach(at(a, b, c + 1), x, y, z - 1) + u * reach(at(a + 1, b, c + 1), x - 1, y, z - 1);
+        const x11 = (1 - u) * reach(at(a, b + 1, c + 1), x, y - 1, z - 1) + u * reach(at(a + 1, b + 1, c + 1), x - 1, y - 1, z - 1);
+        values[n] = 1.6 * ((1 - w) * ((1 - v) * x00 + v * x10) + w * ((1 - v) * x01 + v * x11));
+      }
+    }
+  }
+  const block = new Float32Array(size ** 3 * 4), half = size / period / 2;
+  const wrap = (i, j, k) => values[((i + size) % size) + ((j + size) % size) * size + ((k + size) % size) * size * size];
+  for (let k = 0, n = 0; k < size; k++) for (let j = 0; j < size; j++) for (let i = 0; i < size; i++, n += 4) {
+    block[n] = (wrap(i + 1, j, k) - wrap(i - 1, j, k)) * half;
+    block[n + 1] = (wrap(i, j + 1, k) - wrap(i, j - 1, k)) * half;
+    block[n + 2] = (wrap(i, j, k + 1) - wrap(i, j, k - 1)) * half;
+    block[n + 3] = values[n / 4];
+  }
+  return block;
+}
+
+/** The next smaller copy: every point is the average of eight. */
+function halve(block, size) {
+  const half = size / 2, out = new Float32Array(half ** 3 * 4);
+  for (let k = 0, n = 0; k < half; k++) for (let j = 0; j < half; j++) for (let i = 0; i < half; i++, n += 4) {
+    for (let c = 0; c < 8; c++) {
+      const from = (i * 2 + (c & 1) + (j * 2 + ((c >> 1) & 1)) * size + (k * 2 + (c >> 2)) * size * size) * 4;
+      for (let e = 0; e < 4; e++) out[n + e] += block[from + e] / 8;
+    }
+  }
+  return out;
+}
+
+/** Hands the block and its smaller copies to the graphics card. */
+function createNoiseTexture(gl) {
+  const texture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_3D, texture);
+  let block = makeNoiseBlock(), level = 0;
+  for (let size = NOISE_SIZE; size >= 1; size /= 2, level++) {
+    gl.texImage3D(gl.TEXTURE_3D, level, gl.RGBA16F, size, size, size, 0, gl.RGBA, gl.FLOAT, block);
+    if (size > 1) block = halve(block, size);
+  }
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  for (const axis of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, axis, gl.REPEAT);
+  return { target: gl.TEXTURE_3D, texture };
+}
+
+/** Reads the block at a frequency. `middle` is the eye times the frequency, kept small by the program, so that nothing jitters close to the ground. */
+const NOISE = `
+uniform highp sampler3D uNoise;
+vec4 noiseAt(vec3 p) { return texture(uNoise, p / ${NOISE_PERIOD.toFixed(1)}); }
+vec4 noiseAt(vec3 p, float lod) { return textureLod(uNoise, p / ${NOISE_PERIOD.toFixed(1)}, lod); }
+`;
+
+/** The eye times a frequency, less whole blocks. */
+const noiseOrigin = (eye, frequency) => eye.map((v) => { const p = v * frequency % NOISE_PERIOD; return p; });
+return { NOISE_SIZE, NOISE_PERIOD, makeNoiseBlock, halve, createNoiseTexture, NOISE, noiseOrigin };
+})();
+
+// src/render/shaders.js
+const module15 = (() => {
+// The programs that run on the graphics card. A picture is made in three steps:
+// the ground with its own light, then sea and air over it, then smooth edges.
+
+const { AIR } = module13;
+const { NOISE } = module14;
+
+const LENS = `
+uniform vec3 uEye;    // The camera, from the centre of the planet.
+uniform vec3 uRight, uUp, uForward;
+uniform vec4 uLens;   // wide, tall, near, far
+`;
 
 const GROUND_VERTEX = `
 in vec3 aPlace; in float aHeight; in vec3 aSlope; in vec2 aClimate;
 uniform vec3 uOrigin; // The middle of the patch, seen from the camera.
 uniform vec3 uRight, uUp, uForward;
-uniform vec4 uLens; // wide, tall, near, far
+uniform vec4 uLens;
 out vec3 vPlace; out vec3 vSlope; out float vHeight; out vec2 vClimate;
 void main() {
   vec3 p = uOrigin + aPlace;
@@ -1808,37 +2035,181 @@ void main() {
 
 const GROUND_FRAGMENT = `
 in vec3 vPlace; in vec3 vSlope; in float vHeight; in vec2 vClimate;
-uniform vec3 uSun;
+uniform vec3 uEye;
+${AIR}
+${NOISE}
 out vec4 colour;
 void main() {
-  float light = max(dot(normalize(vSlope), uSun), 0.0) + 0.03;
-  vec3 c = vHeight < 0.0 ? vec3(0.25, 0.4, 0.6) : vec3(0.75, 0.7, 0.6);
-  colour = vec4(pow(c * light, vec3(1.0 / 2.2)), 1.0);
+  vec3 p = uEye + vPlace, up = normalize(p), n = normalize(vSlope);
+  // Slopes are drawn steeper than they are, more so from far away, or hills would hardly show.
+  n = normalize(up * dot(n, up) + (n - up * dot(n, up)) * mix(1.25, 2.4, smoothstep(0.05, 1.0, length(vPlace))));
+  vec3 c = vHeight < 0.0 ? vec3(0.32, 0.28, 0.2) : vec3(0.3, 0.27, 0.22);
+  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0);
+  float day = smoothstep(-0.15, 0.4, dot(up, uSun));
+  vec3 sky = (vec3(1.0) - exp(-uLoseAir * AIR_HEIGHT * 1.5)) * day * 0.4 * (0.7 + 0.3 * dot(n, up));
+  colour = vec4(c * (sun * SUNLIGHT / PI + sky + 0.004), 1.0);
 }`;
-return { GROUND_VERTEX, GROUND_FRAGMENT };
+
+const WHOLE_VERTEX = `
+out vec2 vAt;
+void main() {
+  vAt = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  gl_Position = vec4(vAt, 0.0, 1.0);
+}`;
+
+const SKY_FRAGMENT = `
+in vec2 vAt;
+${LENS}
+uniform float uEyeSea;   // Eye distance squared, less one: exact even close to the water.
+uniform sampler2D uScene, uDepth;
+uniform vec3 uTake;      // How fast water swallows red, green and blue, per radius.
+uniform vec3 uDeep;      // The colour that deep water throws back.
+uniform float uSea;      // 1 with a sea, 0 without
+uniform vec3 uWave[3];   // The eye in the noise block, for three sizes of waves.
+uniform float uTime, uExposure;
+uniform int uSteps;
+${AIR}
+${NOISE}
+out vec4 colour;
+
+const vec3 WAVES = vec3(900.0, 5200.0, 21000.0);
+
+vec3 film(vec3 x) { // Bright light turns white softly, as on film.
+  x *= uExposure;
+  return pow(clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0), vec3(1.0 / 2.2));
+}
+float dots(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+vec3 skyLight(vec3 o, vec3 d) {
+  vec2 air = ball(o, d, AIR_TOP);
+  vec3 through;
+  return scatter(o, d, max(air.x, 0.0), max(air.y, 0.0), 5, 0.5, 1.0, through);
+}
+
+vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
+  vec3 p = normalize(uEye + d * far), n = p;
+  // Waves of three sizes. Those smaller than a pixel only make the water rougher.
+  float pixel = far * uLens.y / 400.0, rough = 0.0;
+  for (int i = 0; i < 3; i++) {
+    float f = WAVES[i], seen = 1.0 - smoothstep(0.15, 0.6, pixel * f);
+    float drift = uTime * (0.35 + 0.3 * float(i));
+    vec3 q = uWave[i] + d * far * f;
+    float tall = 0.055 - 0.008 * float(i);
+    if (seen > 0.0) n -= tall * seen * (noiseAt(q + vec3(drift, 0.0, drift * 0.4)).xyz + noiseAt(q.yzx * 1.37 - vec3(0.0, drift, 0.0)).xyz) * 0.6;
+    rough += (1.0 - seen) * tall * tall * 0.7;
+  }
+  n = normalize(n);
+  if (dot(n, d) > -0.02) n = normalize(n - d * (dot(n, d) + 0.02));
+  float facing = clamp(-dot(n, d), 0.0, 1.0);
+  float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+  vec3 sun = sunThrough(p) * SUNLIGHT;
+  float high = dot(p, uSun);
+
+  vec3 clear = exp(-uTake * depth * 1.6);
+  vec3 body = floorLight * clear + uDeep * (1.0 - clear) * (sun * max(high, 0.0) + 0.12 * smoothstep(-0.12, 0.3, high));
+
+  // The sun in the water: many small mirrors, spread by the waves.
+  float a = 0.0035 + rough * 2.0;
+  vec3 h = normalize(uSun - d);
+  float nh = max(dot(n, h), 0.0), k = nh * nh * (a - 1.0) + 1.0;
+  float spot = min(a / (PI * k * k), 60.0) * (0.02 + 0.98 * pow(1.0 - max(dot(h, uSun), 0.0), 5.0)) * 0.25 / max(facing, 0.15);
+  vec3 r = reflect(d, n);
+  r = normalize(r + p * max(0.0, 0.02 - dot(r, p)));
+  return mix(body, skyLight(p * 1.0002, r), mirror) + sun * spot * smoothstep(-0.02, 0.06, high);
+}
+
+void main() {
+  vec3 d = normalize(uForward + uRight * vAt.x * uLens.x + uUp * vAt.y * uLens.y);
+  vec2 at = vAt * 0.5 + 0.5;
+  vec3 light = texture(uScene, at).rgb;
+  float z = texture(uDepth, at).r, far = 1e9;
+  if (z < 1.0) far = 2.0 * uLens.z * uLens.w / (uLens.w + uLens.z - (z * 2.0 - 1.0) * (uLens.w - uLens.z)) / dot(d, uForward);
+
+  float b = dot(uEye, d), q = b * b - uEyeSea;
+  if (uSea > 0.0 && b < 0.0 && q > 0.0) {
+    float hit = uEyeSea / (-b + sqrt(q));
+    if (hit < far) {
+      light = water(d, hit, min(far, -b + sqrt(q)) - hit, light);
+      far = hit;
+    }
+  }
+  bool open = far > 1e8;
+  vec2 air = ball(uEye, d, AIR_TOP);
+  if (air.y > 0.0) {
+    float from = max(air.x, 0.0), to = min(air.y, far);
+    bool inside = air.x < 0.0;
+    vec3 through, glow = scatter(uEye, d, from, to, uSteps, dots(gl_FragCoord.xy) * 0.6 + 0.2, inside ? 1.0 : open ? 0.0 : -1.0, through);
+    light = light * through + glow;
+  }
+  if (open) {
+    // The sun itself, and the glare round it.
+    float c = dot(d, uSun);
+    vec3 through = air.y > 0.0 ? sunThrough(uEye) : vec3(1.0);
+    if (air.x > 0.0 && air.y > 0.0) through = sunThrough(uEye + d * air.x);
+    light += through * (smoothstep(0.99988, 0.99993, c) * 60.0 + 0.6 * pow(max(c, 0.0), 1800.0) + 0.05 * pow(max(c, 0.0), 90.0));
+  }
+  vec3 shown = film(light);
+  colour = vec4(shown, dot(shown, vec3(0.3, 0.59, 0.11)));
+}`;
+
+// Edges: where brightness jumps, the picture is blurred a little along the edge.
+const EDGE_FRAGMENT = `
+in vec2 vAt;
+uniform sampler2D uPicture;
+uniform vec2 uPixel;
+out vec4 colour;
+float dots(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void main() {
+  vec2 at = vAt * 0.5 + 0.5;
+  vec4 m = texture(uPicture, at);
+  float a = textureOffset(uPicture, at, ivec2(-1, 1)).a, b = textureOffset(uPicture, at, ivec2(1, 1)).a;
+  float c = textureOffset(uPicture, at, ivec2(-1, -1)).a, e = textureOffset(uPicture, at, ivec2(1, -1)).a;
+  float lo = min(m.a, min(min(a, b), min(c, e))), hi = max(m.a, max(max(a, b), max(c, e)));
+  vec3 rgb = m.rgb;
+  if (hi - lo > max(0.03, hi * 0.09)) {
+    vec2 way = vec2((c + e) - (a + b), (a + c) - (b + e));
+    float small = max((a + b + c + e) * 0.03125, 0.0078125);
+    way = clamp(way / (min(abs(way.x), abs(way.y)) + small), -8.0, 8.0) * uPixel;
+    vec3 near = 0.5 * (texture(uPicture, at - way / 6.0).rgb + texture(uPicture, at + way / 6.0).rgb);
+    vec3 wide = near * 0.5 + 0.25 * (texture(uPicture, at - way * 0.5).rgb + texture(uPicture, at + way * 0.5).rgb);
+    float w = dot(wide, vec3(0.3, 0.59, 0.11));
+    rgb = w < lo || w > hi ? near : wide;
+  }
+  // Half a step of noise hides the bands that 256 shades would show in a dark sky.
+  colour = vec4(rgb + (dots(gl_FragCoord.xy + 0.5) - 0.5) / 255.0, 1.0);
+}`;
+return { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT };
 })();
 
 // src/render/renderer.js
-const module14 = (() => {
+const module16 = (() => {
 // Draws the planet with WebGL2.
 
-const { createProgram, setUniforms } = module12;
-const { GROUND_VERTEX, GROUND_FRAGMENT } = module13;
+const { createProgram, setUniforms, createTexture } = module12;
+const { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT } = module15;
+const { createNoiseTexture, noiseOrigin } = module14;
 const { patchTriangles, STRIDE } = module7;
-const { sub } = module1;
+const { sub, mix, smoothstep } = module1;
 
 const POINT = ['aPlace', 'aHeight', 'aSlope', 'aClimate'];
+const WAVES = [900, 5200, 21000];
 
 class Renderer {
   constructor(gl) {
     this.gl = gl;
+    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('no float pictures');
     this.ground = createProgram(gl, 'ground', GROUND_VERTEX, GROUND_FRAGMENT, POINT);
+    this.sky = createProgram(gl, 'sky', WHOLE_VERTEX, SKY_FRAGMENT);
+    this.edge = createProgram(gl, 'edge', WHOLE_VERTEX, EDGE_FRAGMENT);
+    this.noise = createNoiseTexture(gl);
+    this.empty = gl.createVertexArray();
     const list = patchTriangles();
     this.count = list.length;
     this.triangles = gl.createBuffer();
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.triangles);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, list, gl.STATIC_DRAW);
+    this.width = 0; this.height = 0;
   }
 
   /** Moves a patch to the graphics card; its numbers are not needed here any more. */
@@ -1860,33 +2231,100 @@ class Renderer {
   }
 
   drop(patch) {
+    if (patch.points === undefined) return;
     this.gl.deleteBuffer(patch.points);
     this.gl.deleteVertexArray(patch.array);
   }
 
-  draw({ look, patches, sun, width, height }) {
+  /** Makes the pictures that the steps in between are drawn to. */
+  resize(width, height) {
     const { gl } = this;
+    for (const t of [this.scene, this.depth, this.picture]) if (t) gl.deleteTexture(t.texture);
+    for (const f of [this.sceneTarget, this.pictureTarget]) if (f) gl.deleteFramebuffer(f);
+    this.scene = createTexture(gl, { width, height, format: gl.RGBA16F, layout: gl.RGBA, type: gl.HALF_FLOAT, filter: gl.NEAREST });
+    this.depth = createTexture(gl, { width, height, format: gl.DEPTH_COMPONENT24, layout: gl.DEPTH_COMPONENT, type: gl.UNSIGNED_INT, filter: gl.NEAREST });
+    this.picture = createTexture(gl, { width, height, format: gl.RGBA8, layout: gl.RGBA, type: gl.UNSIGNED_BYTE });
+    const target = (colour, depth) => {
+      const f = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colour.texture, 0);
+      if (depth) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth.texture, 0);
+      return f;
+    };
+    this.sceneTarget = target(this.scene, this.depth);
+    this.pictureTarget = target(this.picture);
+    this.width = width; this.height = height;
+  }
+
+  /**
+   * One picture. planet: what the look of this planet needs, see palette.js.
+   * width and height are those of the picture inside; outWidth and outHeight those of the canvas.
+   */
+  draw({ look, patches, sun, planet, time = 0, steps = 16, width, height, outWidth = width, outHeight = height }) {
+    const { gl } = this;
+    if (this.width !== width || this.height !== height) this.resize(width, height);
+    const eye = look.position, { air } = planet;
+    const lens = { uEye: eye, uRight: look.right, uUp: look.up, uForward: look.forward, uLens: [look.wide, look.tall, look.near, look.far] };
+    const sky = { uSun: sun, uScatterAir: air.scatterAir, uLoseAir: air.loseAir, uScatterHaze: air.scatterHaze, uLoseHaze: air.loseHaze };
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneTarget);
     gl.viewport(0, 0, width, height);
-    gl.clearColor(0, 0, 0, 1);
+    gl.clearColor(0, 0, 0, 0);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.ground.program);
-    setUniforms(gl, this.ground, { uRight: look.right, uUp: look.up, uForward: look.forward, uLens: [look.wide, look.tall, look.near, look.far], uSun: sun });
+    setUniforms(gl, this.ground, { ...lens, ...sky }, { uNoise: this.noise });
     for (const patch of patches) {
       if (patch.points === undefined) this.upload(patch);
-      gl.uniform3fv(this.ground.u.uOrigin, sub(patch.origin, look.position));
+      gl.uniform3fv(this.ground.u.uOrigin, sub(patch.origin, eye));
       gl.bindVertexArray(patch.array);
       gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_SHORT, 0);
     }
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.bindVertexArray(this.empty);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.pictureTarget);
+    gl.useProgram(this.sky.program);
+    setUniforms(gl, this.sky, {
+      ...lens, ...sky, uEyeSea: (look.distance - 1) * (look.distance + 1), uSea: planet.hasSea ? 1 : 0,
+      uTake: planet.water.take, uDeep: planet.water.deep, uWave: WAVES.flatMap((f) => noiseOrigin(eye, f)), uTime: time, uExposure: planet.exposure * mix(1.25, 0.9, smoothstep(0.05, 1, look.distance - 1)),
+    }, { uScene: this.scene, uDepth: this.depth, uNoise: this.noise });
+    gl.uniform1i(this.sky.u.uSteps, steps);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, outWidth, outHeight);
+    gl.useProgram(this.edge.program);
+    setUniforms(gl, this.edge, { uPixel: [1 / width, 1 / height] }, { uPicture: this.picture });
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
   }
 }
 return { Renderer };
 })();
 
+// src/render/palette.js
+const module17 = (() => {
+// The look of a planet, worked out once for each change of its settings.
+
+const { airOf } = module13;
+const { createRandom, hashText } = module3;
+
+const WATER = { take: [5200, 1500, 900], deep: [0.0035, 0.018, 0.05] };
+
+function lookOf(settings) {
+  const random = createRandom(hashText(`${settings.seed}/look`));
+  const strange = random();
+  return { air: airOf(settings, strange), water: WATER, hasSea: settings.sea > 0, exposure: 1 };
+}
+return { lookOf };
+})();
+
 // src/app/input.js
-const module15 = (() => {
+const module18 = (() => {
 // Turns the mouse, fingers and wheel into movements of the camera.
 
 const { clamp } = module1;
@@ -1958,14 +2396,15 @@ return { listenToPointers };
 })();
 
 // src/app/app.js
-const module16 = (() => {
+const module19 = (() => {
 // The running program: one planet, one camera, one picture after another.
 
 const { Orbit, lookFrom, surface } = module2;
 const { World } = module10;
 const { Maker } = module11;
-const { Renderer } = module14;
-const { listenToPointers } = module15;
+const { Renderer } = module16;
+const { lookOf } = module17;
+const { listenToPointers } = module18;
 const { normalize } = module1;
 
 const TURN = 0.006; // Radians for one pixel of turning.
@@ -2007,15 +2446,15 @@ class App {
     const look = lookFrom(pose, width, height, surface(terrain, normalize(pose.position)), terrain);
     this.pixel = look.pixel * ratio; // The angle of one pixel of the page.
     const patches = world.frame(look, 6, () => performance.now());
-    this.renderer.draw({ look, patches, sun: normalize([0.7, 0.35, 0.6]), width, height });
+    this.renderer.draw({ look, patches, sun: normalize([0.7, 0.35, 0.6]), planet: lookOf(world.current.settings), time: time / 1000, width, height });
   }
 }
 return { App };
 })();
 
 // src/app/main.js
-const module17 = (() => {
-const { App } = module16;
+const module20 = (() => {
+const { App } = module19;
 const { settingsFromSeed } = module5;
 
 const canvas = document.getElementById('planet');
