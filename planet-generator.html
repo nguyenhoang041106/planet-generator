@@ -1,0 +1,2035 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:">
+<title>Planet generator</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+#planet { display: block; width: 100%; height: 100%; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="planet"></canvas>
+<script type="text/plain" id="worker">'use strict';
+// src/core/random.js
+const module1 = (() => {
+// Seeded random numbers. Only integer steps and divisions by a power of two are
+// used, so a seed gives the same numbers in every browser.
+
+/** Turns text into a 32-bit number (FNV-1a, then a final mix). */
+function hashText(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/** A function that returns the next number from 0 up to 1 (mulberry32). */
+function createRandom(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+return { hashText, createRandom };
+})();
+
+// src/core/noise.js
+const module2 = (() => {
+// Simplex noise in three dimensions, with its slope. The slope comes out of the
+// same sum as the value, so it is exact and costs little. The terrain uses it to
+// keep fine detail off steep ground, which looks like erosion.
+
+const { createRandom } = module1;
+
+const F = 1 / 3, G = 1 / 6;
+const GRADIENTS = [1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1, 0, 1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, -1, 0, 1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1];
+
+// Brings the largest value of the sum (0.0131 at the worst spot) to just under one.
+const SCALE = 76;
+
+class Noise {
+  constructor(seed) {
+    const random = createRandom(seed);
+    const order = Array.from({ length: 256 }, (_, i) => i);
+    for (let i = 255; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    this.perm = new Uint8Array(512);
+    this.grad = new Uint8Array(512);
+    for (let i = 0; i < 512; i++) {
+      this.perm[i] = order[i & 255];
+      this.grad[i] = (order[i & 255] % 12) * 3;
+    }
+    /** The slope at the last point asked for. */
+    this.dx = 0; this.dy = 0; this.dz = 0;
+  }
+
+  /** The value at a point, between -1 and 1. Leaves the slope in dx, dy and dz. */
+  at(x, y, z) {
+    const perm = this.perm, grad = this.grad;
+    const s = (x + y + z) * F;
+    const i = Math.floor(x + s), j = Math.floor(y + s), k = Math.floor(z + s);
+    const t = (i + j + k) * G;
+    const x0 = x - i + t, y0 = y - j + t, z0 = z - k + t;
+
+    let i1 = 0, j1 = 0, k1 = 0, i2 = 1, j2 = 1, k2 = 1;
+    if (x0 >= y0) {
+      if (y0 >= z0) { i1 = 1; k2 = 0; } else if (x0 >= z0) { i1 = 1; j2 = 0; } else { k1 = 1; j2 = 0; }
+    } else if (y0 < z0) { k1 = 1; i2 = 0; } else if (x0 < z0) { j1 = 1; i2 = 0; } else { j1 = 1; k2 = 0; }
+
+    const ii = i & 255, jj = j & 255, kk = k & 255;
+    let value = 0, dx = 0, dy = 0, dz = 0;
+    for (let corner = 0; corner < 4; corner++) {
+      let a, b, c, g;
+      if (corner === 0) { a = x0; b = y0; c = z0; g = grad[ii + perm[jj + perm[kk]]]; }
+      else if (corner === 1) { a = x0 - i1 + G; b = y0 - j1 + G; c = z0 - k1 + G; g = grad[ii + i1 + perm[jj + j1 + perm[kk + k1]]]; }
+      else if (corner === 2) { a = x0 - i2 + 2 * G; b = y0 - j2 + 2 * G; c = z0 - k2 + 2 * G; g = grad[ii + i2 + perm[jj + j2 + perm[kk + k2]]]; }
+      else { a = x0 - 0.5; b = y0 - 0.5; c = z0 - 0.5; g = grad[ii + 1 + perm[jj + 1 + perm[kk + 1]]]; }
+      const w = 0.5 - a * a - b * b - c * c;
+      if (w > 0) {
+        const gx = GRADIENTS[g], gy = GRADIENTS[g + 1], gz = GRADIENTS[g + 2];
+        const along = gx * a + gy * b + gz * c;
+        const w2 = w * w, w3 = w2 * w * along * -8, w4 = w2 * w2;
+        value += w4 * along;
+        dx += w3 * a + w4 * gx;
+        dy += w3 * b + w4 * gy;
+        dz += w3 * c + w4 * gz;
+      }
+    }
+    this.dx = dx * SCALE; this.dy = dy * SCALE; this.dz = dz * SCALE;
+    return value * SCALE;
+  }
+}
+return { Noise };
+})();
+
+// src/core/math.js
+const module3 = (() => {
+// Small vector helpers. Vectors are plain arrays of three numbers.
+
+const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
+const mix = (a, b, t) => a + (b - a) * t;
+function smoothstep(lo, hi, x) {
+  const t = clamp((x - lo) / (hi - lo), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const addScaled = (a, b, s) => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const length = (a) => Math.sqrt(dot(a, a));
+function normalize(a) {
+  const l = length(a);
+  return l > 0 ? scale(a, 1 / l) : [0, 0, 1];
+}
+
+/** Turns `v` around the unit vector `axis` by `angle` radians. */
+function rotate(v, axis, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const k = dot(axis, v) * (1 - c), x = cross(axis, v);
+  return [v[0] * c + x[0] * s + axis[0] * k, v[1] * c + x[1] * s + axis[1] * k, v[2] * c + x[2] * s + axis[2] * k];
+}
+
+/** The part of `v` at right angles to the unit vector `n`, made one long. */
+function tangent(v, n) {
+  const t = addScaled(v, n, -dot(v, n));
+  if (dot(t, t) > 1e-18) return normalize(t);
+  return normalize(cross(n, Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+}
+return { clamp, mix, smoothstep, add, sub, scale, addScaled, dot, cross, length, normalize, rotate, tangent };
+})();
+
+// src/planet/settings.js
+const module4 = (() => {
+// What makes a planet: a seed, a kind, and a handful of sliders. The seed alone
+// settles every slider. A share code is the seed, followed by the sliders that
+// were moved by hand.
+
+const { hashText, createRandom } = module1;
+const { clamp } = module3;
+
+/** The radius of every planet. The program itself counts in planet radii. */
+const RADIUS_KM = 600;
+
+// key: the letters in a share code. rebuild: true if the ground must be made again.
+const SLIDERS = [
+  { id: 'sea', key: 'sea', group: 'Land', label: 'Sea level', min: 0, max: 100, step: 1, unit: '% covered', rebuild: true },
+  { id: 'height', key: 'mtn', group: 'Land', label: 'Mountain height', min: 1, max: 20, step: 0.5, unit: ' km', rebuild: true },
+  { id: 'size', key: 'size', group: 'Land', label: 'Noise scale', min: 0, max: 100, step: 1, unit: '', hint: 'Small islands on the left, wide continents on the right', rebuild: true },
+  { id: 'rough', key: 'rgh', group: 'Land', label: 'Roughness', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'ridge', key: 'rdg', group: 'Land', label: 'Mountain ranges', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'warp', key: 'wrp', group: 'Land', label: 'Twisted coasts', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'terrace', key: 'ter', group: 'Land', label: 'Stepped cliffs', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'crater', key: 'crt', group: 'Land', label: 'Craters', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'temp', key: 'tmp', group: 'Climate', label: 'Temperature', min: -50, max: 50, step: 1, unit: '' },
+  { id: 'wet', key: 'wet', group: 'Climate', label: 'Rainfall', min: -50, max: 50, step: 1, unit: '' },
+  { id: 'lights', key: 'lit', group: 'Climate', label: 'City lights', min: 0, max: 100, step: 1, unit: '' },
+  { id: 'air', key: 'air', group: 'Sky', label: 'Atmosphere', min: 0, max: 200, step: 5, unit: '%' },
+  { id: 'cloud', key: 'cld', group: 'Sky', label: 'Clouds', min: 0, max: 100, step: 1, unit: '%' },
+  { id: 'ring', key: 'rng', group: 'Sky', label: 'Rings', min: 0, max: 100, step: 1, unit: '' },
+  { id: 'tilt', key: 'axs', group: 'Sky', label: 'Axis tilt', min: 0, max: 90, step: 1, unit: '°' },
+];
+const SLIDER = Object.fromEntries(SLIDERS.map((s) => [s.id, s]));
+
+// Each kind gives the range that a seed picks its sliders from. share is how often
+// the kind turns up, and every number missing here comes from BASE.
+const BASE = {
+  sea: [55, 74], height: [7, 11], size: [45, 80], rough: [40, 65], ridge: [45, 80], warp: [25, 65], terrace: [0, 0],
+  crater: [0, 0], temp: [-6, 8], wet: [-8, 12], lights: [0, 0], air: [90, 115], cloud: [38, 58], ring: [0, 0], tilt: [8, 30],
+};
+const KINDS = [
+  { id: 'terra', name: 'Earth-like', share: 36, ranges: { lights: [0, 60] } },
+  { id: 'ocean', name: 'Archipelago', share: 12, ranges: { sea: [86, 95], size: [15, 45], height: [5, 9], temp: [4, 18], wet: [5, 25], cloud: [35, 60] } },
+  { id: 'desert', name: 'Desert', share: 14, ranges: { sea: [0, 6], height: [6, 12], terrace: [35, 85], temp: [10, 28], wet: [-40, -22], cloud: [4, 20], air: [60, 100], crater: [0, 25] } },
+  { id: 'ice', name: 'Ice', share: 11, ranges: { sea: [30, 60], temp: [-46, -30], height: [6, 11], cloud: [25, 50], air: [60, 100] } },
+  { id: 'lava', name: 'Lava', share: 9, ranges: { sea: [25, 45], height: [7, 13], ridge: [60, 95], temp: [28, 45], wet: [-45, -30], cloud: [10, 35], air: [70, 130], crater: [0, 30] } },
+  { id: 'alien', name: 'Strange', share: 11, ranges: { sea: [35, 70], terrace: [0, 60], warp: [40, 95], height: [6, 13] } },
+  { id: 'barren', name: 'Barren moon', share: 7, ranges: { sea: [0, 0], height: [5, 9], crater: [65, 100], ridge: [5, 30], warp: [5, 25], rough: [35, 60], temp: [-20, 0], wet: [-50, -50], cloud: [0, 0], air: [0, 0] } },
+];
+const KIND = Object.assign(Object.create(null), Object.fromEntries(KINDS.map((k) => [k.id, k])));
+
+const snap = (slider, value) => {
+  const n = clamp(Math.round((value - slider.min) / slider.step) * slider.step + slider.min, slider.min, slider.max);
+  return Math.round(n * 10) / 10;
+};
+
+/** A seed as it is used: no line breaks, no "~", at most 40 characters. */
+function cleanSeed(text) {
+  const tidy = String(text ?? '').replace(/[\ud800-\udfff]/gu, '').replace(/[\u0000-\u001f\u007f~]/g, ' ').replace(/\s+/g, ' ').trim();
+  return Array.from(tidy).slice(0, 40).join('').trim();
+}
+
+/** Every setting that a seed stands for. With `kind`, the sliders suit that kind. */
+function settingsFromSeed(seed, kind) {
+  const random = createRandom(hashText(`${seed}/settings`));
+  let pick = random() * KINDS.reduce((sum, k) => sum + k.share, 0);
+  const drawn = KINDS.find((k) => (pick -= k.share) < 0) ?? KINDS[0];
+  const chosen = KIND[kind] ?? drawn;
+  const settings = { seed, kind: chosen.id };
+  for (const slider of SLIDERS) {
+    const [lo, hi] = chosen.ranges[slider.id] ?? BASE[slider.id];
+    settings[slider.id] = snap(slider, lo + (hi - lo) * random());
+  }
+  // One planet in five has rings.
+  const ringed = random() < 0.2, density = random();
+  if (ringed) settings.ring = snap(SLIDER.ring, 40 + 60 * density);
+  return settings;
+}
+
+/** The share code: the seed, then what differs from the seed's own settings. */
+function encode(settings) {
+  const own = settingsFromSeed(settings.seed);
+  const parts = [settings.seed];
+  let base = own;
+  if (settings.kind !== own.kind) {
+    parts.push(`kind:${settings.kind}`);
+    base = settingsFromSeed(settings.seed, settings.kind);
+  }
+  for (const s of SLIDERS) if (settings[s.id] !== base[s.id]) parts.push(`${s.key}:${settings[s.id]}`);
+  return parts.join('~');
+}
+
+/** Reads a share code. Gives null if there is no seed in it. Parts it does not know are left out. */
+function decode(code) {
+  const [first, ...parts] = String(code ?? '').split('~');
+  const seed = cleanSeed(first);
+  if (!seed) return null;
+  const given = new Map(parts.map((p) => p.split(':')).filter((p) => p.length === 2).map(([k, v]) => [k.trim().toLowerCase(), v.trim()]));
+  const settings = settingsFromSeed(seed, given.get('kind')?.toLowerCase());
+  for (const slider of SLIDERS) {
+    const text = given.get(slider.key);
+    if (text && Number.isFinite(Number(text))) settings[slider.id] = snap(slider, Number(text));
+  }
+  return settings;
+}
+
+const FIRST = 'amber ashen azure bitter bright broken calm cobalt copper crimson crystal distant drifting dusty early ember fallen far first frozen gilded golden hidden hollow iron ivory jade last little lonely lost lunar misty molten narrow north old opal pale quiet restless rising rusty scarlet second shallow silent silver sleeping slow solar south stray sunken tall thin twin velvet violet wandering warm white wild winter young'.split(' ');
+const SECOND = 'anchor arrow atoll basin beacon bell bridge canyon cinder comet compass crane crown delta dune falcon fern field fjord garden gate harbor harp haven heron hill island kestrel lagoon lantern lark ledger lily lotus marble meadow mesa mirror moth orchard otter pearl petal pilot pine plover quarry raven reef ridge river sail sparrow spire star summit swift thistle tide tower valley willow wren'.split(' ');
+
+/** A new seed that is easy to read out, such as "quiet-heron-512". */
+function randomSeed(random = Math.random) {
+  const of = (list) => list[Math.floor(random() * list.length)];
+  return `${of(FIRST)}-${of(SECOND)}-${100 + Math.floor(random() * 900)}`;
+}
+return { RADIUS_KM, SLIDERS, SLIDER, KINDS, KIND, cleanSeed, settingsFromSeed, encode, decode, randomSeed };
+})();
+
+// src/planet/terrain.js
+const module5 = (() => {
+// The height of the ground at any point of the planet. Nothing here uses sin, cos,
+// pow or exp, whose last digits differ between browsers, so a seed gives the same
+// planet everywhere.
+//
+// A point is a direction from the centre, one long. A height is in planet radii,
+// measured from the sea.
+
+const { Noise } = module2;
+const { hashText } = module1;
+const { clamp, mix, smoothstep } = module3;
+const { RADIUS_KM } = module4;
+
+/** Finest detail in the ground: waves this many times round one radius. */
+const FINEST = 60000;
+
+// Between one layer of noise and the next the point is turned, so that the grid
+// under the noise never lines up with itself.
+const turn = (x, y, z, out) => {
+  out[0] = 0.36 * x + 0.48 * y - 0.8 * z;
+  out[1] = -0.8 * x + 0.6 * y;
+  out[2] = 0.48 * x + 0.64 * y + 0.6 * z;
+};
+
+/** Directions spread evenly over the ball, made without sin or cos. */
+function spread(count) {
+  // One step turns by the golden angle: these are its cosine and sine.
+  const C = -0.7373688780783197, S = 0.6754902942615238;
+  const points = new Float64Array(count * 3);
+  let c = 1, s = 0;
+  for (let i = 0; i < count; i++) {
+    const y = 1 - (2 * i + 1) / count, r = Math.sqrt(1 - y * y);
+    points[i * 3] = c * r; points[i * 3 + 1] = y; points[i * 3 + 2] = s * r;
+    [c, s] = [c * C - s * S, c * S + s * C];
+    if ((i & 255) === 255) { const l = 1 / Math.sqrt(c * c + s * s); c *= l; s *= l; }
+  }
+  return points;
+}
+
+const SAMPLES = 6000;
+
+class Terrain {
+  /** `known` holds what another copy of the same terrain has measured already: { sea, lowest, highest }. */
+  constructor(settings, known) {
+    const seed = hashText(`${settings.seed}/ground`);
+    this.noise = new Noise(seed);
+    this.shape = new Noise(seed ^ 0x5bd1e995);
+    this.pits = new Noise(seed ^ 0x2545f491).perm;
+    this.at = new Float64Array(3);
+
+    const part = (id) => settings[id] / 100;
+    this.scale = settings.height / RADIUS_KM;
+    this.base = mix(3.4, 0.8, part('size'));
+    this.warp = part('warp') * 0.55;
+    this.ridge = part('ridge');
+    this.rough = part('rough');
+    this.terrace = part('terrace');
+    this.crater = part('crater');
+    this.sea = 0;
+    /** Whether there is any sea at all. */
+    this.hasSea = settings.sea > 0;
+    if (known) { Object.assign(this, known); return; }
+
+    // The sea is put where it covers the share of the ball that was asked for.
+    const points = spread(SAMPLES), heights = new Float64Array(SAMPLES);
+    for (let i = 0; i < SAMPLES; i++) heights[i] = this.relief(points[i * 3], points[i * 3 + 1], points[i * 3 + 2], 900);
+    heights.sort();
+    const place = settings.sea / 100 * SAMPLES;
+    if (settings.sea <= 0) this.sea = heights[Math.floor(SAMPLES * 0.3)]; // Dry: heights count from the lowlands.
+    else if (settings.sea >= 100) this.sea = heights[SAMPLES - 1] + 0.12;
+    else this.sea = heights[clamp(Math.floor(place), 0, SAMPLES - 1)];
+    // Room for peaks and trenches that no sample happened to hit.
+    const room = 0.25 + this.crater * 0.2;
+    this.lowest = this.finish(heights[0] - room);
+    this.highest = this.finish(heights[SAMPLES - 1] + room);
+  }
+
+  get known() { return { sea: this.sea, lowest: this.lowest, highest: this.highest }; }
+
+  /** The height at a direction. `finest` leaves out detail smaller than one wave in that many. */
+  height(x, y, z, finest = FINEST) {
+    return this.finish(this.relief(x, y, z, finest));
+  }
+
+  /** From the raw relief to a height above the sea. */
+  finish(relief) {
+    let h = relief - this.sea;
+    if (this.terrace > 0 && h > 0) {
+      // Flat steps with steep edges.
+      const steps = 9, u = h * steps, whole = Math.floor(u), part = u - whole;
+      const cliff = smoothstep(0.55, 0.95, part);
+      h = mix(h, (whole + cliff) / steps, this.terrace);
+    }
+    // The sea floor starts as a shallow shelf and then drops away.
+    if (h < 0 && this.hasSea) h *= h > -0.12 ? 0.35 + h * -5.4 : 1;
+    return h * this.scale;
+  }
+
+  /** The raw relief, about -1 to 1.5: land masses, then mountain ranges, hills and craters. */
+  relief(x, y, z, finest) {
+    const noise = this.noise, shape = this.shape, p = this.at, f = this.base;
+
+    // Bend the map a little, so that coasts are not round blobs.
+    let a = x, b = y, c = z;
+    if (this.warp > 0) {
+      const g = f * 1.3, w = this.warp / f;
+      a += w * (shape.at(x * g + 11.3, y * g, z * g) + 0.4 * shape.at(x * g * 2.7, y * g * 2.7 + 5.1, z * g * 2.7));
+      b += w * (shape.at(x * g, y * g + 27.1, z * g) + 0.4 * shape.at(x * g * 2.7 + 8.7, y * g * 2.7, z * g * 2.7));
+      c += w * (shape.at(x * g, y * g, z * g + 41.9) + 0.4 * shape.at(x * g * 2.7, y * g * 2.7, z * g * 2.7 + 3.3));
+    }
+
+    // Ranges and hills follow the bend only a little, or they would look stirred.
+    const ex = x + (a - x) * 0.3, ey = y + (b - y) * 0.3, ez = z + (c - z) * 0.3;
+
+    // Land masses.
+    let land = 0, amp = 1, q = f;
+    p[0] = a * f; p[1] = b * f; p[2] = c * f;
+    for (let i = 0; i < 6 && q < finest; i++) {
+      if (i === 2) { p[0] = ey * q; p[1] = ez * q; p[2] = ex * q; }
+      land += amp * noise.at(p[0] + i * 17.7, p[1], p[2]);
+      turn(p[0] * 2.03, p[1] * 2.03, p[2] * 2.03, p);
+      amp *= 0.5; q *= 2.03;
+    }
+    land *= 0.62;
+
+    // Where there are ranges: some regions have them, and land has more than sea floor.
+    const region = shape.at(a * f * 1.9 + 71, b * f * 1.9, c * f * 1.9);
+    const mask = smoothstep(-0.25, 0.55, region + land * 0.9);
+
+    // Ranges: noise folded at zero makes sharp crests. Each layer is strong only
+    // where the one before was high, so valleys stay smooth.
+    let range = 0;
+    if (this.ridge > 0 && mask > 0) {
+      let weight = 1; amp = 0.55; q = f * 2.6;
+      p[0] = ex * q; p[1] = ey * q; p[2] = ez * q;
+      for (let i = 0; q < finest; i++) {
+        let n = 1 - Math.abs(noise.at(p[0], p[1] + i * 9.1, p[2]));
+        n *= n;
+        range += n * amp * weight * fade(q, finest);
+        weight = clamp(n * 1.5, 0, 1);
+        turn(p[0] * 2.07, p[1] * 2.07, p[2] * 2.07, p);
+        amp *= 0.5; q *= 2.07;
+        if (i > 12) break;
+      }
+      range = (range - 0.28) * mask;
+    }
+
+    // Hills: plain layered noise, but each layer is weaker where the ground is
+    // already steep. Flat valleys and rough slopes come out of this.
+    let hills = 0;
+    if (this.rough > 0) {
+      let sx = 0, sy = 0, sz = 0; amp = 0.5; q = f * 4.3;
+      p[0] = x * q; p[1] = y * q; p[2] = z * q;
+      for (let i = 0; q < finest; i++) {
+        const n = noise.at(p[0] + 3.7, p[1], p[2] + i * 5.3);
+        sx += noise.dx * amp; sy += noise.dy * amp; sz += noise.dz * amp;
+        hills += amp * n / (1 + 0.35 * (sx * sx + sy * sy + sz * sz)) * fade(q, finest);
+        turn(p[0] * 1.97, p[1] * 1.97, p[2] * 1.97, p);
+        [sx, sy, sz] = [0.36 * sx + 0.48 * sy - 0.8 * sz, -0.8 * sx + 0.6 * sy, 0.48 * sx + 0.64 * sy + 0.6 * sz];
+        amp *= 0.5; q *= 1.97;
+        if (i > 13) break;
+      }
+    }
+
+    let h = land + this.ridge * range * 1.35 + this.rough * hills * (0.22 + 0.4 * mask);
+    if (this.crater > 0) h += this.craters(x, y, z, finest);
+    return h;
+  }
+
+  /** Round pits with a raised rim, in nine sizes, large to small. */
+  craters(x, y, z, finest) {
+    const pits = this.pits;
+    let sum = 0, q = 2.3;
+    for (let layer = 0; layer < 9 && q * 3 < finest; layer++) {
+      const px = x * q + layer * 7.3, py = y * q, pz = z * q;
+      const i = Math.floor(px), j = Math.floor(py), k = Math.floor(pz);
+      for (let c = 0; c < 27; c++) {
+        const ci = i + (c % 3) - 1, cj = j + (Math.floor(c / 3) % 3) - 1, ck = k + Math.floor(c / 9) - 1;
+        const h1 = pits[(ci & 255) + pits[(cj & 255) + pits[ck & 255]]];
+        if (h1 > 40 + this.crater * 150) continue;
+        const h2 = pits[h1 + 1 + layer], h3 = pits[h2 + 37], h4 = pits[h3 + 91], h5 = pits[h4 + 13];
+        const dx = px - ci - 0.2 - h2 / 425, dy = py - cj - 0.2 - h3 / 425, dz = pz - ck - 0.2 - h4 / 425;
+        const radius = 0.22 + h5 / 255 * 0.33;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz) / radius;
+        if (d >= 1.7) continue;
+        // A bowl with a flat floor inside the rim, and a slope that dies out outside it.
+        const bowl = Math.max(d * d * 1.25 - 1, -0.72);
+        const out = (1.7 - d) / 0.7;
+        const profile = d < 1 ? bowl : 0.25 * out * out * out;
+        sum += profile * radius * Math.min(0.8, 10 / q) * fade(q * 3, finest);
+      }
+      q *= 2.2;
+    }
+    return sum * (0.35 + 0.65 * this.crater);
+  }
+}
+
+/** Lets the last layer of detail come in softly. */
+const fade = (q, finest) => Math.min(1, 2 - 2 * q / finest);
+return { FINEST, spread, Terrain };
+})();
+
+// src/planet/patch.js
+const module6 = (() => {
+// The ground is six square faces, folded round the ball. Each face can be split
+// into four, again and again. A patch is one such square: a grid of points.
+
+/** Squares along one side of a patch. */
+const CELLS = 32;
+const SIDE = CELLS + 1;
+/** Deepest split. At this level two neighbouring points are about four metres apart. */
+const DEEPEST = 13;
+/** Bytes for one point: place (3 floats), height (float), slope (3 short integers), climate (2 bytes). */
+const STRIDE = 24;
+
+// Each face: the direction to its middle, and the two directions along its sides.
+const FACES = [
+  [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+  [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+  [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
+];
+
+/** The direction of a point on a face; u and v run from -1 to 1. Cells come out nearly equal in size. */
+function faceToBall(face, u, v, out = [0, 0, 0]) {
+  const [n, a, b] = FACES[face];
+  const x = n[0] + a[0] * u + b[0] * v, y = n[1] + a[1] * u + b[1] * v, z = n[2] + a[2] * u + b[2] * v;
+  const x2 = x * x, y2 = y * y, z2 = z * z;
+  out[0] = x * Math.sqrt(1 - y2 / 2 - z2 / 2 + y2 * z2 / 3);
+  out[1] = y * Math.sqrt(1 - z2 / 2 - x2 / 2 + z2 * x2 / 3);
+  out[2] = z * Math.sqrt(1 - x2 / 2 - y2 / 2 + x2 * y2 / 3);
+  return out;
+}
+
+const patchKey = (face, level, i, j) => `${face}/${level}/${i}/${j}`;
+
+/** The size of one cell at a level, in planet radii, roughly. */
+const cellSize = (level) => Math.PI / 2 / CELLS / 2 ** level;
+
+/** Where a patch lies: its middle on the ball, and how far its corners are from there. */
+function patchPlace(face, level, i, j) {
+  const size = 2 / 2 ** level, u = -1 + i * size, v = -1 + j * size;
+  const centre = faceToBall(face, u + size / 2, v + size / 2);
+  let reach = 0;
+  for (let c = 0; c < 4; c++) {
+    const p = faceToBall(face, u + (c & 1) * size, v + (c >> 1) * size);
+    reach = Math.max(reach, Math.hypot(p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]));
+  }
+  return { centre, reach };
+}
+
+const W = SIDE + 2;
+const places = new Float64Array(W * W * 3), heights = new Float64Array(W * W);
+
+/** The points in a patch: the grid, then a skirt hanging from its rim to hide gaps between levels. */
+const POINTS = SIDE * SIDE + 4 * SIDE;
+
+/**
+ * Works out one patch. `climate(x, y, z, height)` gives two numbers from 0 to 1,
+ * warmth and rain. The result can be handed from a worker without copying.
+ */
+function buildPatch(terrain, climate, face, level, i, j) {
+  const size = 2 / 2 ** level, step = size / CELLS;
+  const u0 = -1 + i * size, v0 = -1 + j * size;
+  const finest = 0.5 / cellSize(level);
+  const origin = faceToBall(face, u0 + size / 2, v0 + size / 2);
+  const p = [0, 0, 0];
+
+  // One extra row on every side, so that slopes at the rim match the neighbour's.
+  let low = Infinity, high = -Infinity;
+  for (let b = 0; b < W; b++) {
+    for (let a = 0; a < W; a++) {
+      const at = b * W + a;
+      ballPoint(face, u0 + (a - 1) * step, v0 + (b - 1) * step, p);
+      const h = terrain.height(p[0], p[1], p[2], finest);
+      heights[at] = h;
+      places[at * 3] = p[0] * (1 + h) - origin[0];
+      places[at * 3 + 1] = p[1] * (1 + h) - origin[1];
+      places[at * 3 + 2] = p[2] * (1 + h) - origin[2];
+      if (a > 0 && b > 0 && a < W - 1 && b < W - 1) { low = Math.min(low, h); high = Math.max(high, h); }
+    }
+  }
+
+  const buffer = new ArrayBuffer(POINTS * STRIDE);
+  const floats = new Float32Array(buffer), slopes = new Int16Array(buffer), bytes = new Uint8Array(buffer);
+  const skirt = cellSize(level) * 2 + (high - low) * 0.1;
+  const put = (n, a, b, drop) => {
+    const at = (b + 1) * W + a + 1, o = n * (STRIDE / 4), k = n * STRIDE;
+    const x = places[at * 3], y = places[at * 3 + 1], z = places[at * 3 + 2], h = heights[at];
+    const r = 1 + h, dx = (x + origin[0]) / r, dy = (y + origin[1]) / r, dz = (z + origin[2]) / r;
+    floats[o] = x - dx * drop; floats[o + 1] = y - dy * drop; floats[o + 2] = z - dz * drop;
+    floats[o + 3] = h;
+    // The slope: at right angles to the lines between the points on either side.
+    const l = (at - 1) * 3, e = (at + 1) * 3, s = (at - W) * 3, t = (at + W) * 3;
+    const ax = places[e] - places[l], ay = places[e + 1] - places[l + 1], az = places[e + 2] - places[l + 2];
+    const bx = places[t] - places[s], by = places[t + 1] - places[s + 1], bz = places[t + 2] - places[s + 2];
+    let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    const long = 32767 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+    slopes[k / 2 + 8] = Math.round(nx * long); slopes[k / 2 + 9] = Math.round(ny * long); slopes[k / 2 + 10] = Math.round(nz * long);
+    const [warmth, rain] = climate(dx, dy, dz, h);
+    bytes[k + 22] = Math.round(warmth * 255); bytes[k + 23] = Math.round(rain * 255);
+  };
+  let n = 0;
+  for (let b = 0; b < SIDE; b++) for (let a = 0; a < SIDE; a++) put(n++, a, b, 0);
+  for (let a = 0; a < SIDE; a++) put(n++, a, 0, skirt);
+  for (let a = 0; a < SIDE; a++) put(n++, a, CELLS, skirt);
+  for (let b = 0; b < SIDE; b++) put(n++, 0, b, skirt);
+  for (let b = 0; b < SIDE; b++) put(n++, CELLS, b, skirt);
+  return { buffer, origin, low, high };
+}
+
+// The extra row may lie past the edge of the face. There the folding formula no
+// longer holds, so the point is taken round the corner onto the next face.
+function ballPoint(face, u, v, out) {
+  const over = Math.abs(u) > 1 ? (Math.abs(v) > 1 ? 3 : 1) : Math.abs(v) > 1 ? 2 : 0;
+  if (over === 0) return faceToBall(face, u, v, out);
+  const [n, a, b] = FACES[face];
+  let du = u, dv = v, dn = 1;
+  if (over & 1) { dn -= Math.abs(u) - 1; du = Math.sign(u); }
+  if (over & 2) { dn -= Math.abs(v) - 1; dv = Math.sign(v); }
+  const x = [0, 1, 2].map((k) => n[k] * dn + a[k] * du + b[k] * dv);
+  const x2 = x[0] * x[0], y2 = x[1] * x[1], z2 = x[2] * x[2];
+  out[0] = x[0] * Math.sqrt(1 - y2 / 2 - z2 / 2 + y2 * z2 / 3);
+  out[1] = x[1] * Math.sqrt(1 - z2 / 2 - x2 / 2 + z2 * x2 / 3);
+  out[2] = x[2] * Math.sqrt(1 - x2 / 2 - y2 / 2 + x2 * y2 / 3);
+  return out;
+}
+
+/** The triangles, the same for every patch. */
+function patchTriangles() {
+  const list = [];
+  const quad = (a, b, c, d) => list.push(a, b, c, b, d, c);
+  for (let b = 0; b < CELLS; b++) for (let a = 0; a < CELLS; a++) { const k = b * SIDE + a; quad(k, k + 1, k + SIDE, k + SIDE + 1); }
+  const skirt = SIDE * SIDE, top = CELLS * SIDE;
+  for (let a = 0; a < CELLS; a++) {
+    quad(skirt + a, skirt + a + 1, a, a + 1);
+    quad(top + a, top + a + 1, skirt + SIDE + a, skirt + SIDE + a + 1);
+    quad(skirt + 2 * SIDE + a, a * SIDE, skirt + 2 * SIDE + a + 1, (a + 1) * SIDE);
+    quad(a * SIDE + CELLS, skirt + 3 * SIDE + a, (a + 1) * SIDE + CELLS, skirt + 3 * SIDE + a + 1);
+  }
+  return new Uint16Array(list);
+}
+return { CELLS, SIDE, DEEPEST, STRIDE, FACES, faceToBall, patchKey, cellSize, patchPlace, POINTS, buildPatch, patchTriangles };
+})();
+
+// src/planet/climate.js
+const module7 = (() => {
+/** Warmth and rain at a place, both from 0 to 1. */
+function createClimate() {
+  return () => [0.5, 0.5];
+}
+return { createClimate };
+})();
+
+// src/planet/maker.js
+const module8 = (() => {
+// Makes patches of ground, in the background where the browser allows it. The
+// same code runs in the background workers and, without them, on the page itself.
+
+const { Terrain } = module5;
+const { buildPatch } = module6;
+const { createClimate } = module7;
+
+/** What a worker does with each message. `post(message, transfer)` sends the answer. */
+function createWorkerBody(post) {
+  let planet = null;
+  return (message) => {
+    if (message.settings) {
+      const terrain = new Terrain(message.settings, message.known);
+      planet = { id: message.id, terrain, climate: createClimate(message.settings) };
+    } else if (planet && planet.id === message.id) {
+      const patch = buildPatch(planet.terrain, planet.climate, message.face, message.level, message.i, message.j);
+      post({ ...message, patch }, [patch.buffer]);
+    }
+  };
+}
+
+class Maker {
+  /** `startWorker()` gives a new worker, or throws; `count` is how many to start. */
+  constructor(startWorker, count) {
+    this.workers = [];
+    this.planet = null;
+    this.asked = new Map();
+    this.onPatch = () => {};
+    try {
+      for (let n = 0; n < count; n++) this.add(startWorker());
+    } catch { this.giveUp(); }
+  }
+
+  add(worker) {
+    const entry = { worker, busy: 0, answered: false };
+    worker.onmessage = ({ data }) => {
+      entry.busy--; entry.answered = true;
+      this.finish(data);
+    };
+    worker.onerror = (event) => { event?.preventDefault?.(); this.giveUp(); };
+    this.workers.push(entry);
+  }
+
+  /** Without working workers everything is made on the page, a few milliseconds per picture. */
+  giveUp() {
+    for (const { worker } of this.workers) { try { worker.terminate(); } catch { /* it is gone already */ } }
+    this.workers = [];
+    this.asked.clear();
+  }
+
+  setPlanet(planet) {
+    this.planet = planet;
+    this.asked.clear();
+    for (const { worker } of this.workers) worker.postMessage({ id: planet.id, settings: planet.settings, known: planet.terrain.known });
+  }
+
+  finish(data) {
+    // An answer about a planet that has been replaced meanwhile is thrown away.
+    if (!this.planet || data.id !== this.planet.id) return;
+    this.asked.delete(data.key);
+    this.onPatch(this.planet, data);
+  }
+
+  /** Starts on the most urgent of the missing patches. `now` and `budget` are in milliseconds. */
+  work(want, now, budget = 7) {
+    const { planet } = this;
+    if (!planet) return;
+    if (this.workers.length) {
+      for (const job of want) {
+        if (this.asked.has(job.key)) continue;
+        const free = this.workers.reduce((a, b) => (b.busy < a.busy ? b : a));
+        if (free.busy >= 3) break;
+        free.busy++;
+        this.asked.set(job.key, now());
+        free.worker.postMessage({ id: planet.id, key: job.key, face: job.face, level: job.level, i: job.i, j: job.j });
+      }
+      // Workers that never answer at all are as good as none.
+      for (const at of this.asked.values()) if (now() - at > 6000 && !this.workers.some((w) => w.answered)) { this.giveUp(); break; }
+      return;
+    }
+    const start = now();
+    for (const { key, face, level, i, j } of want) {
+      this.finish({ id: planet.id, key, face, level, i, j, patch: buildPatch(planet.terrain, planet.climate, face, level, i, j) });
+      if (now() - start > budget) break;
+    }
+  }
+}
+return { createWorkerBody, Maker };
+})();
+
+// src/app/worker.js
+const module9 = (() => {
+// The program of a background worker: it makes patches of ground.
+
+const { createWorkerBody } = module8;
+
+const work = createWorkerBody((message, transfer) => self.postMessage(message, transfer));
+self.onmessage = ({ data }) => work(data);
+return {  };
+})();
+</script>
+<script>'use strict';
+// src/core/math.js
+const module1 = (() => {
+// Small vector helpers. Vectors are plain arrays of three numbers.
+
+const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
+const mix = (a, b, t) => a + (b - a) * t;
+function smoothstep(lo, hi, x) {
+  const t = clamp((x - lo) / (hi - lo), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const addScaled = (a, b, s) => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const length = (a) => Math.sqrt(dot(a, a));
+function normalize(a) {
+  const l = length(a);
+  return l > 0 ? scale(a, 1 / l) : [0, 0, 1];
+}
+
+/** Turns `v` around the unit vector `axis` by `angle` radians. */
+function rotate(v, axis, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const k = dot(axis, v) * (1 - c), x = cross(axis, v);
+  return [v[0] * c + x[0] * s + axis[0] * k, v[1] * c + x[1] * s + axis[1] * k, v[2] * c + x[2] * s + axis[2] * k];
+}
+
+/** The part of `v` at right angles to the unit vector `n`, made one long. */
+function tangent(v, n) {
+  const t = addScaled(v, n, -dot(v, n));
+  if (dot(t, t) > 1e-18) return normalize(t);
+  return normalize(cross(n, Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+}
+return { clamp, mix, smoothstep, add, sub, scale, addScaled, dot, cross, length, normalize, rotate, tangent };
+})();
+
+// src/planet/camera.js
+const module2 = (() => {
+// What the camera sees: where it is, which way it looks, and how it is turned
+// into the numbers that the shaders need. Directions are unit vectors.
+
+const { add, cross, dot, normalize, addScaled, scale, rotate, tangent, clamp, mix, smoothstep, length } = module1;
+
+/** Half the height of the picture, as a tangent: 45 degrees from top to bottom. */
+const FIELD = Math.tan(Math.PI / 8);
+
+/**
+ * pose: { position, forward, up }. Returns the pose with its right-hand side made
+ * exact, the four sides of the picture, and the near and far limits of drawing.
+ * `ground` is the height of the ground right under the camera.
+ */
+function lookFrom(pose, width, height, ground, terrain) {
+  const forward = normalize(pose.forward);
+  const right = normalize(cross(forward, pose.up)), up = cross(right, forward);
+  // On a tall, narrow screen the field is measured across, so the planet still fits.
+  const aspect = width / height;
+  const tall = aspect < 1 ? FIELD / Math.max(aspect, 0.55) : FIELD, wide = tall * aspect;
+  const planes = [
+    normalize(addScaled(right, forward, wide)), normalize(addScaled(scale(right, -1), forward, wide)),
+    normalize(addScaled(up, forward, tall)), normalize(addScaled(scale(up, -1), forward, tall)),
+  ];
+  const far2 = dot(pose.position, pose.position), distance = Math.sqrt(far2);
+  const clear = Math.max(distance - 1 - ground, 1e-6);
+  const inner = 1 + Math.min(0, terrain.lowest), outer = 1 + Math.max(terrain.highest, 0);
+  const near = Math.max(clear * 0.25, 2e-6);
+  const far = Math.sqrt(Math.max(0, far2 - inner * inner)) + Math.sqrt(outer * outer - inner * inner) + 0.01;
+  return { position: pose.position, forward, right, up, wide, tall, planes, near, far, distance, clear, pixel: 2 * tall / height };
+}
+
+/** The height of what one would stand on: the ground, or the sea. */
+function surface(terrain, direction) {
+  const h = terrain.height(direction[0], direction[1], direction[2]);
+  return terrain.hasSea ? Math.max(0, h) : h;
+}
+
+const LOWEST = 0.0002; // The camera stays this far above the ground: 120 metres.
+const HIGHEST = 14;
+
+/** Lifts a place that is too close to the ground. */
+function keepClear(terrain, position, room = LOWEST) {
+  const r = length(position), up = scale(position, 1 / r);
+  const least = 1 + surface(terrain, up) + room;
+  return r < least ? scale(up, least) : position;
+}
+
+/** Looking at the planet from outside: turn it by hand, come closer, lean back. */
+class Orbit {
+  constructor() {
+    this.under = normalize([0.55, 0.3, 0.8]); // The place in the middle of the picture.
+    this.heading = tangent([0, 1, 0], this.under); // The direction that is up in the picture.
+    this.altitude = 2.1; this.goal = 2.1;
+    this.lean = 0;
+    this.drift = [0, 0];
+  }
+
+  /** How far the camera leans from straight down. It leans by itself on the way to the ground. */
+  get tilt() { return clamp((1 - smoothstep(-4.6, -0.3, Math.log(this.altitude))) * 1.15 + this.lean, 0, 1.45); }
+
+  /** Moves the planet with the hand: dx and dy in pixels, `pixel` the angle of one. */
+  drag(dx, dy, pixel) {
+    const step = pixel * this.altitude / Math.max(0.35, Math.cos(this.tilt)) * 1;
+    const across = pixel * this.altitude;
+    this.under = normalize(rotate(this.under, this.heading, -clamp(dx * across, -0.5, 0.5)));
+    this.heading = tangent(this.heading, this.under);
+    const right = cross(this.heading, this.under), angle = -clamp(dy * step, -0.5, 0.5);
+    this.under = normalize(rotate(this.under, right, angle));
+    this.heading = tangent(rotate(this.heading, right, angle), this.under);
+  }
+
+  zoom(factor) { this.goal = clamp(this.goal * factor, 0.0008, HIGHEST); }
+  spin(angle) { this.heading = tangent(rotate(this.heading, this.under, angle), this.under); }
+  leanBy(angle) { const { tilt } = this; this.lean += clamp(tilt + angle, 0, 1.45) - tilt; }
+  northUp() { this.heading = tangent([0, 1, 0], this.under); this.lean = 0; }
+
+  /** Lets go of the planet while it is moving: it glides on for a moment. */
+  step(dt, pixel) {
+    this.altitude *= (this.goal / this.altitude) ** (1 - Math.exp(-dt * 9));
+    const [x, y] = this.drift;
+    if (x * x + y * y > 25) {
+      this.drag(x * dt, y * dt, pixel);
+      const slow = Math.exp(-dt * 3.2);
+      this.drift = [x * slow, y * slow];
+    } else this.drift = [0, 0];
+  }
+
+  pose(terrain) {
+    const { under, heading, altitude, tilt } = this;
+    const c = Math.cos(tilt), s = Math.sin(tilt);
+    const back = addScaled(scale(under, c), heading, -s);
+    const ground = surface(terrain, under);
+    const position = addScaled(scale(under, 1 + ground), back, altitude);
+    return { position: keepClear(terrain, position), forward: scale(back, -1), up: addScaled(scale(heading, c), under, s) };
+  }
+
+  /** Takes over from another camera, over the same place. */
+  take(pose, terrain) {
+    const r = length(pose.position);
+    this.under = scale(pose.position, 1 / r);
+    this.heading = tangent(addScaled(pose.forward, pose.up, 0.3), this.under);
+    this.goal = this.altitude = clamp(r - 1 - surface(terrain, this.under), 0.0008, HIGHEST);
+    this.lean = 0; this.drift = [0, 0];
+  }
+}
+return { FIELD, lookFrom, surface, LOWEST, HIGHEST, keepClear, Orbit };
+})();
+
+// src/core/random.js
+const module3 = (() => {
+// Seeded random numbers. Only integer steps and divisions by a power of two are
+// used, so a seed gives the same numbers in every browser.
+
+/** Turns text into a 32-bit number (FNV-1a, then a final mix). */
+function hashText(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/** A function that returns the next number from 0 up to 1 (mulberry32). */
+function createRandom(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+return { hashText, createRandom };
+})();
+
+// src/core/noise.js
+const module4 = (() => {
+// Simplex noise in three dimensions, with its slope. The slope comes out of the
+// same sum as the value, so it is exact and costs little. The terrain uses it to
+// keep fine detail off steep ground, which looks like erosion.
+
+const { createRandom } = module3;
+
+const F = 1 / 3, G = 1 / 6;
+const GRADIENTS = [1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1, 0, 1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, -1, 0, 1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1];
+
+// Brings the largest value of the sum (0.0131 at the worst spot) to just under one.
+const SCALE = 76;
+
+class Noise {
+  constructor(seed) {
+    const random = createRandom(seed);
+    const order = Array.from({ length: 256 }, (_, i) => i);
+    for (let i = 255; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    this.perm = new Uint8Array(512);
+    this.grad = new Uint8Array(512);
+    for (let i = 0; i < 512; i++) {
+      this.perm[i] = order[i & 255];
+      this.grad[i] = (order[i & 255] % 12) * 3;
+    }
+    /** The slope at the last point asked for. */
+    this.dx = 0; this.dy = 0; this.dz = 0;
+  }
+
+  /** The value at a point, between -1 and 1. Leaves the slope in dx, dy and dz. */
+  at(x, y, z) {
+    const perm = this.perm, grad = this.grad;
+    const s = (x + y + z) * F;
+    const i = Math.floor(x + s), j = Math.floor(y + s), k = Math.floor(z + s);
+    const t = (i + j + k) * G;
+    const x0 = x - i + t, y0 = y - j + t, z0 = z - k + t;
+
+    let i1 = 0, j1 = 0, k1 = 0, i2 = 1, j2 = 1, k2 = 1;
+    if (x0 >= y0) {
+      if (y0 >= z0) { i1 = 1; k2 = 0; } else if (x0 >= z0) { i1 = 1; j2 = 0; } else { k1 = 1; j2 = 0; }
+    } else if (y0 < z0) { k1 = 1; i2 = 0; } else if (x0 < z0) { j1 = 1; i2 = 0; } else { j1 = 1; k2 = 0; }
+
+    const ii = i & 255, jj = j & 255, kk = k & 255;
+    let value = 0, dx = 0, dy = 0, dz = 0;
+    for (let corner = 0; corner < 4; corner++) {
+      let a, b, c, g;
+      if (corner === 0) { a = x0; b = y0; c = z0; g = grad[ii + perm[jj + perm[kk]]]; }
+      else if (corner === 1) { a = x0 - i1 + G; b = y0 - j1 + G; c = z0 - k1 + G; g = grad[ii + i1 + perm[jj + j1 + perm[kk + k1]]]; }
+      else if (corner === 2) { a = x0 - i2 + 2 * G; b = y0 - j2 + 2 * G; c = z0 - k2 + 2 * G; g = grad[ii + i2 + perm[jj + j2 + perm[kk + k2]]]; }
+      else { a = x0 - 0.5; b = y0 - 0.5; c = z0 - 0.5; g = grad[ii + 1 + perm[jj + 1 + perm[kk + 1]]]; }
+      const w = 0.5 - a * a - b * b - c * c;
+      if (w > 0) {
+        const gx = GRADIENTS[g], gy = GRADIENTS[g + 1], gz = GRADIENTS[g + 2];
+        const along = gx * a + gy * b + gz * c;
+        const w2 = w * w, w3 = w2 * w * along * -8, w4 = w2 * w2;
+        value += w4 * along;
+        dx += w3 * a + w4 * gx;
+        dy += w3 * b + w4 * gy;
+        dz += w3 * c + w4 * gz;
+      }
+    }
+    this.dx = dx * SCALE; this.dy = dy * SCALE; this.dz = dz * SCALE;
+    return value * SCALE;
+  }
+}
+return { Noise };
+})();
+
+// src/planet/settings.js
+const module5 = (() => {
+// What makes a planet: a seed, a kind, and a handful of sliders. The seed alone
+// settles every slider. A share code is the seed, followed by the sliders that
+// were moved by hand.
+
+const { hashText, createRandom } = module3;
+const { clamp } = module1;
+
+/** The radius of every planet. The program itself counts in planet radii. */
+const RADIUS_KM = 600;
+
+// key: the letters in a share code. rebuild: true if the ground must be made again.
+const SLIDERS = [
+  { id: 'sea', key: 'sea', group: 'Land', label: 'Sea level', min: 0, max: 100, step: 1, unit: '% covered', rebuild: true },
+  { id: 'height', key: 'mtn', group: 'Land', label: 'Mountain height', min: 1, max: 20, step: 0.5, unit: ' km', rebuild: true },
+  { id: 'size', key: 'size', group: 'Land', label: 'Noise scale', min: 0, max: 100, step: 1, unit: '', hint: 'Small islands on the left, wide continents on the right', rebuild: true },
+  { id: 'rough', key: 'rgh', group: 'Land', label: 'Roughness', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'ridge', key: 'rdg', group: 'Land', label: 'Mountain ranges', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'warp', key: 'wrp', group: 'Land', label: 'Twisted coasts', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'terrace', key: 'ter', group: 'Land', label: 'Stepped cliffs', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'crater', key: 'crt', group: 'Land', label: 'Craters', min: 0, max: 100, step: 1, unit: '', rebuild: true },
+  { id: 'temp', key: 'tmp', group: 'Climate', label: 'Temperature', min: -50, max: 50, step: 1, unit: '' },
+  { id: 'wet', key: 'wet', group: 'Climate', label: 'Rainfall', min: -50, max: 50, step: 1, unit: '' },
+  { id: 'lights', key: 'lit', group: 'Climate', label: 'City lights', min: 0, max: 100, step: 1, unit: '' },
+  { id: 'air', key: 'air', group: 'Sky', label: 'Atmosphere', min: 0, max: 200, step: 5, unit: '%' },
+  { id: 'cloud', key: 'cld', group: 'Sky', label: 'Clouds', min: 0, max: 100, step: 1, unit: '%' },
+  { id: 'ring', key: 'rng', group: 'Sky', label: 'Rings', min: 0, max: 100, step: 1, unit: '' },
+  { id: 'tilt', key: 'axs', group: 'Sky', label: 'Axis tilt', min: 0, max: 90, step: 1, unit: '°' },
+];
+const SLIDER = Object.fromEntries(SLIDERS.map((s) => [s.id, s]));
+
+// Each kind gives the range that a seed picks its sliders from. share is how often
+// the kind turns up, and every number missing here comes from BASE.
+const BASE = {
+  sea: [55, 74], height: [7, 11], size: [45, 80], rough: [40, 65], ridge: [45, 80], warp: [25, 65], terrace: [0, 0],
+  crater: [0, 0], temp: [-6, 8], wet: [-8, 12], lights: [0, 0], air: [90, 115], cloud: [38, 58], ring: [0, 0], tilt: [8, 30],
+};
+const KINDS = [
+  { id: 'terra', name: 'Earth-like', share: 36, ranges: { lights: [0, 60] } },
+  { id: 'ocean', name: 'Archipelago', share: 12, ranges: { sea: [86, 95], size: [15, 45], height: [5, 9], temp: [4, 18], wet: [5, 25], cloud: [35, 60] } },
+  { id: 'desert', name: 'Desert', share: 14, ranges: { sea: [0, 6], height: [6, 12], terrace: [35, 85], temp: [10, 28], wet: [-40, -22], cloud: [4, 20], air: [60, 100], crater: [0, 25] } },
+  { id: 'ice', name: 'Ice', share: 11, ranges: { sea: [30, 60], temp: [-46, -30], height: [6, 11], cloud: [25, 50], air: [60, 100] } },
+  { id: 'lava', name: 'Lava', share: 9, ranges: { sea: [25, 45], height: [7, 13], ridge: [60, 95], temp: [28, 45], wet: [-45, -30], cloud: [10, 35], air: [70, 130], crater: [0, 30] } },
+  { id: 'alien', name: 'Strange', share: 11, ranges: { sea: [35, 70], terrace: [0, 60], warp: [40, 95], height: [6, 13] } },
+  { id: 'barren', name: 'Barren moon', share: 7, ranges: { sea: [0, 0], height: [5, 9], crater: [65, 100], ridge: [5, 30], warp: [5, 25], rough: [35, 60], temp: [-20, 0], wet: [-50, -50], cloud: [0, 0], air: [0, 0] } },
+];
+const KIND = Object.assign(Object.create(null), Object.fromEntries(KINDS.map((k) => [k.id, k])));
+
+const snap = (slider, value) => {
+  const n = clamp(Math.round((value - slider.min) / slider.step) * slider.step + slider.min, slider.min, slider.max);
+  return Math.round(n * 10) / 10;
+};
+
+/** A seed as it is used: no line breaks, no "~", at most 40 characters. */
+function cleanSeed(text) {
+  const tidy = String(text ?? '').replace(/[\ud800-\udfff]/gu, '').replace(/[\u0000-\u001f\u007f~]/g, ' ').replace(/\s+/g, ' ').trim();
+  return Array.from(tidy).slice(0, 40).join('').trim();
+}
+
+/** Every setting that a seed stands for. With `kind`, the sliders suit that kind. */
+function settingsFromSeed(seed, kind) {
+  const random = createRandom(hashText(`${seed}/settings`));
+  let pick = random() * KINDS.reduce((sum, k) => sum + k.share, 0);
+  const drawn = KINDS.find((k) => (pick -= k.share) < 0) ?? KINDS[0];
+  const chosen = KIND[kind] ?? drawn;
+  const settings = { seed, kind: chosen.id };
+  for (const slider of SLIDERS) {
+    const [lo, hi] = chosen.ranges[slider.id] ?? BASE[slider.id];
+    settings[slider.id] = snap(slider, lo + (hi - lo) * random());
+  }
+  // One planet in five has rings.
+  const ringed = random() < 0.2, density = random();
+  if (ringed) settings.ring = snap(SLIDER.ring, 40 + 60 * density);
+  return settings;
+}
+
+/** The share code: the seed, then what differs from the seed's own settings. */
+function encode(settings) {
+  const own = settingsFromSeed(settings.seed);
+  const parts = [settings.seed];
+  let base = own;
+  if (settings.kind !== own.kind) {
+    parts.push(`kind:${settings.kind}`);
+    base = settingsFromSeed(settings.seed, settings.kind);
+  }
+  for (const s of SLIDERS) if (settings[s.id] !== base[s.id]) parts.push(`${s.key}:${settings[s.id]}`);
+  return parts.join('~');
+}
+
+/** Reads a share code. Gives null if there is no seed in it. Parts it does not know are left out. */
+function decode(code) {
+  const [first, ...parts] = String(code ?? '').split('~');
+  const seed = cleanSeed(first);
+  if (!seed) return null;
+  const given = new Map(parts.map((p) => p.split(':')).filter((p) => p.length === 2).map(([k, v]) => [k.trim().toLowerCase(), v.trim()]));
+  const settings = settingsFromSeed(seed, given.get('kind')?.toLowerCase());
+  for (const slider of SLIDERS) {
+    const text = given.get(slider.key);
+    if (text && Number.isFinite(Number(text))) settings[slider.id] = snap(slider, Number(text));
+  }
+  return settings;
+}
+
+const FIRST = 'amber ashen azure bitter bright broken calm cobalt copper crimson crystal distant drifting dusty early ember fallen far first frozen gilded golden hidden hollow iron ivory jade last little lonely lost lunar misty molten narrow north old opal pale quiet restless rising rusty scarlet second shallow silent silver sleeping slow solar south stray sunken tall thin twin velvet violet wandering warm white wild winter young'.split(' ');
+const SECOND = 'anchor arrow atoll basin beacon bell bridge canyon cinder comet compass crane crown delta dune falcon fern field fjord garden gate harbor harp haven heron hill island kestrel lagoon lantern lark ledger lily lotus marble meadow mesa mirror moth orchard otter pearl petal pilot pine plover quarry raven reef ridge river sail sparrow spire star summit swift thistle tide tower valley willow wren'.split(' ');
+
+/** A new seed that is easy to read out, such as "quiet-heron-512". */
+function randomSeed(random = Math.random) {
+  const of = (list) => list[Math.floor(random() * list.length)];
+  return `${of(FIRST)}-${of(SECOND)}-${100 + Math.floor(random() * 900)}`;
+}
+return { RADIUS_KM, SLIDERS, SLIDER, KINDS, KIND, cleanSeed, settingsFromSeed, encode, decode, randomSeed };
+})();
+
+// src/planet/terrain.js
+const module6 = (() => {
+// The height of the ground at any point of the planet. Nothing here uses sin, cos,
+// pow or exp, whose last digits differ between browsers, so a seed gives the same
+// planet everywhere.
+//
+// A point is a direction from the centre, one long. A height is in planet radii,
+// measured from the sea.
+
+const { Noise } = module4;
+const { hashText } = module3;
+const { clamp, mix, smoothstep } = module1;
+const { RADIUS_KM } = module5;
+
+/** Finest detail in the ground: waves this many times round one radius. */
+const FINEST = 60000;
+
+// Between one layer of noise and the next the point is turned, so that the grid
+// under the noise never lines up with itself.
+const turn = (x, y, z, out) => {
+  out[0] = 0.36 * x + 0.48 * y - 0.8 * z;
+  out[1] = -0.8 * x + 0.6 * y;
+  out[2] = 0.48 * x + 0.64 * y + 0.6 * z;
+};
+
+/** Directions spread evenly over the ball, made without sin or cos. */
+function spread(count) {
+  // One step turns by the golden angle: these are its cosine and sine.
+  const C = -0.7373688780783197, S = 0.6754902942615238;
+  const points = new Float64Array(count * 3);
+  let c = 1, s = 0;
+  for (let i = 0; i < count; i++) {
+    const y = 1 - (2 * i + 1) / count, r = Math.sqrt(1 - y * y);
+    points[i * 3] = c * r; points[i * 3 + 1] = y; points[i * 3 + 2] = s * r;
+    [c, s] = [c * C - s * S, c * S + s * C];
+    if ((i & 255) === 255) { const l = 1 / Math.sqrt(c * c + s * s); c *= l; s *= l; }
+  }
+  return points;
+}
+
+const SAMPLES = 6000;
+
+class Terrain {
+  /** `known` holds what another copy of the same terrain has measured already: { sea, lowest, highest }. */
+  constructor(settings, known) {
+    const seed = hashText(`${settings.seed}/ground`);
+    this.noise = new Noise(seed);
+    this.shape = new Noise(seed ^ 0x5bd1e995);
+    this.pits = new Noise(seed ^ 0x2545f491).perm;
+    this.at = new Float64Array(3);
+
+    const part = (id) => settings[id] / 100;
+    this.scale = settings.height / RADIUS_KM;
+    this.base = mix(3.4, 0.8, part('size'));
+    this.warp = part('warp') * 0.55;
+    this.ridge = part('ridge');
+    this.rough = part('rough');
+    this.terrace = part('terrace');
+    this.crater = part('crater');
+    this.sea = 0;
+    /** Whether there is any sea at all. */
+    this.hasSea = settings.sea > 0;
+    if (known) { Object.assign(this, known); return; }
+
+    // The sea is put where it covers the share of the ball that was asked for.
+    const points = spread(SAMPLES), heights = new Float64Array(SAMPLES);
+    for (let i = 0; i < SAMPLES; i++) heights[i] = this.relief(points[i * 3], points[i * 3 + 1], points[i * 3 + 2], 900);
+    heights.sort();
+    const place = settings.sea / 100 * SAMPLES;
+    if (settings.sea <= 0) this.sea = heights[Math.floor(SAMPLES * 0.3)]; // Dry: heights count from the lowlands.
+    else if (settings.sea >= 100) this.sea = heights[SAMPLES - 1] + 0.12;
+    else this.sea = heights[clamp(Math.floor(place), 0, SAMPLES - 1)];
+    // Room for peaks and trenches that no sample happened to hit.
+    const room = 0.25 + this.crater * 0.2;
+    this.lowest = this.finish(heights[0] - room);
+    this.highest = this.finish(heights[SAMPLES - 1] + room);
+  }
+
+  get known() { return { sea: this.sea, lowest: this.lowest, highest: this.highest }; }
+
+  /** The height at a direction. `finest` leaves out detail smaller than one wave in that many. */
+  height(x, y, z, finest = FINEST) {
+    return this.finish(this.relief(x, y, z, finest));
+  }
+
+  /** From the raw relief to a height above the sea. */
+  finish(relief) {
+    let h = relief - this.sea;
+    if (this.terrace > 0 && h > 0) {
+      // Flat steps with steep edges.
+      const steps = 9, u = h * steps, whole = Math.floor(u), part = u - whole;
+      const cliff = smoothstep(0.55, 0.95, part);
+      h = mix(h, (whole + cliff) / steps, this.terrace);
+    }
+    // The sea floor starts as a shallow shelf and then drops away.
+    if (h < 0 && this.hasSea) h *= h > -0.12 ? 0.35 + h * -5.4 : 1;
+    return h * this.scale;
+  }
+
+  /** The raw relief, about -1 to 1.5: land masses, then mountain ranges, hills and craters. */
+  relief(x, y, z, finest) {
+    const noise = this.noise, shape = this.shape, p = this.at, f = this.base;
+
+    // Bend the map a little, so that coasts are not round blobs.
+    let a = x, b = y, c = z;
+    if (this.warp > 0) {
+      const g = f * 1.3, w = this.warp / f;
+      a += w * (shape.at(x * g + 11.3, y * g, z * g) + 0.4 * shape.at(x * g * 2.7, y * g * 2.7 + 5.1, z * g * 2.7));
+      b += w * (shape.at(x * g, y * g + 27.1, z * g) + 0.4 * shape.at(x * g * 2.7 + 8.7, y * g * 2.7, z * g * 2.7));
+      c += w * (shape.at(x * g, y * g, z * g + 41.9) + 0.4 * shape.at(x * g * 2.7, y * g * 2.7, z * g * 2.7 + 3.3));
+    }
+
+    // Ranges and hills follow the bend only a little, or they would look stirred.
+    const ex = x + (a - x) * 0.3, ey = y + (b - y) * 0.3, ez = z + (c - z) * 0.3;
+
+    // Land masses.
+    let land = 0, amp = 1, q = f;
+    p[0] = a * f; p[1] = b * f; p[2] = c * f;
+    for (let i = 0; i < 6 && q < finest; i++) {
+      if (i === 2) { p[0] = ey * q; p[1] = ez * q; p[2] = ex * q; }
+      land += amp * noise.at(p[0] + i * 17.7, p[1], p[2]);
+      turn(p[0] * 2.03, p[1] * 2.03, p[2] * 2.03, p);
+      amp *= 0.5; q *= 2.03;
+    }
+    land *= 0.62;
+
+    // Where there are ranges: some regions have them, and land has more than sea floor.
+    const region = shape.at(a * f * 1.9 + 71, b * f * 1.9, c * f * 1.9);
+    const mask = smoothstep(-0.25, 0.55, region + land * 0.9);
+
+    // Ranges: noise folded at zero makes sharp crests. Each layer is strong only
+    // where the one before was high, so valleys stay smooth.
+    let range = 0;
+    if (this.ridge > 0 && mask > 0) {
+      let weight = 1; amp = 0.55; q = f * 2.6;
+      p[0] = ex * q; p[1] = ey * q; p[2] = ez * q;
+      for (let i = 0; q < finest; i++) {
+        let n = 1 - Math.abs(noise.at(p[0], p[1] + i * 9.1, p[2]));
+        n *= n;
+        range += n * amp * weight * fade(q, finest);
+        weight = clamp(n * 1.5, 0, 1);
+        turn(p[0] * 2.07, p[1] * 2.07, p[2] * 2.07, p);
+        amp *= 0.5; q *= 2.07;
+        if (i > 12) break;
+      }
+      range = (range - 0.28) * mask;
+    }
+
+    // Hills: plain layered noise, but each layer is weaker where the ground is
+    // already steep. Flat valleys and rough slopes come out of this.
+    let hills = 0;
+    if (this.rough > 0) {
+      let sx = 0, sy = 0, sz = 0; amp = 0.5; q = f * 4.3;
+      p[0] = x * q; p[1] = y * q; p[2] = z * q;
+      for (let i = 0; q < finest; i++) {
+        const n = noise.at(p[0] + 3.7, p[1], p[2] + i * 5.3);
+        sx += noise.dx * amp; sy += noise.dy * amp; sz += noise.dz * amp;
+        hills += amp * n / (1 + 0.35 * (sx * sx + sy * sy + sz * sz)) * fade(q, finest);
+        turn(p[0] * 1.97, p[1] * 1.97, p[2] * 1.97, p);
+        [sx, sy, sz] = [0.36 * sx + 0.48 * sy - 0.8 * sz, -0.8 * sx + 0.6 * sy, 0.48 * sx + 0.64 * sy + 0.6 * sz];
+        amp *= 0.5; q *= 1.97;
+        if (i > 13) break;
+      }
+    }
+
+    let h = land + this.ridge * range * 1.35 + this.rough * hills * (0.22 + 0.4 * mask);
+    if (this.crater > 0) h += this.craters(x, y, z, finest);
+    return h;
+  }
+
+  /** Round pits with a raised rim, in nine sizes, large to small. */
+  craters(x, y, z, finest) {
+    const pits = this.pits;
+    let sum = 0, q = 2.3;
+    for (let layer = 0; layer < 9 && q * 3 < finest; layer++) {
+      const px = x * q + layer * 7.3, py = y * q, pz = z * q;
+      const i = Math.floor(px), j = Math.floor(py), k = Math.floor(pz);
+      for (let c = 0; c < 27; c++) {
+        const ci = i + (c % 3) - 1, cj = j + (Math.floor(c / 3) % 3) - 1, ck = k + Math.floor(c / 9) - 1;
+        const h1 = pits[(ci & 255) + pits[(cj & 255) + pits[ck & 255]]];
+        if (h1 > 40 + this.crater * 150) continue;
+        const h2 = pits[h1 + 1 + layer], h3 = pits[h2 + 37], h4 = pits[h3 + 91], h5 = pits[h4 + 13];
+        const dx = px - ci - 0.2 - h2 / 425, dy = py - cj - 0.2 - h3 / 425, dz = pz - ck - 0.2 - h4 / 425;
+        const radius = 0.22 + h5 / 255 * 0.33;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz) / radius;
+        if (d >= 1.7) continue;
+        // A bowl with a flat floor inside the rim, and a slope that dies out outside it.
+        const bowl = Math.max(d * d * 1.25 - 1, -0.72);
+        const out = (1.7 - d) / 0.7;
+        const profile = d < 1 ? bowl : 0.25 * out * out * out;
+        sum += profile * radius * Math.min(0.8, 10 / q) * fade(q * 3, finest);
+      }
+      q *= 2.2;
+    }
+    return sum * (0.35 + 0.65 * this.crater);
+  }
+}
+
+/** Lets the last layer of detail come in softly. */
+const fade = (q, finest) => Math.min(1, 2 - 2 * q / finest);
+return { FINEST, spread, Terrain };
+})();
+
+// src/planet/patch.js
+const module7 = (() => {
+// The ground is six square faces, folded round the ball. Each face can be split
+// into four, again and again. A patch is one such square: a grid of points.
+
+/** Squares along one side of a patch. */
+const CELLS = 32;
+const SIDE = CELLS + 1;
+/** Deepest split. At this level two neighbouring points are about four metres apart. */
+const DEEPEST = 13;
+/** Bytes for one point: place (3 floats), height (float), slope (3 short integers), climate (2 bytes). */
+const STRIDE = 24;
+
+// Each face: the direction to its middle, and the two directions along its sides.
+const FACES = [
+  [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+  [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+  [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
+];
+
+/** The direction of a point on a face; u and v run from -1 to 1. Cells come out nearly equal in size. */
+function faceToBall(face, u, v, out = [0, 0, 0]) {
+  const [n, a, b] = FACES[face];
+  const x = n[0] + a[0] * u + b[0] * v, y = n[1] + a[1] * u + b[1] * v, z = n[2] + a[2] * u + b[2] * v;
+  const x2 = x * x, y2 = y * y, z2 = z * z;
+  out[0] = x * Math.sqrt(1 - y2 / 2 - z2 / 2 + y2 * z2 / 3);
+  out[1] = y * Math.sqrt(1 - z2 / 2 - x2 / 2 + z2 * x2 / 3);
+  out[2] = z * Math.sqrt(1 - x2 / 2 - y2 / 2 + x2 * y2 / 3);
+  return out;
+}
+
+const patchKey = (face, level, i, j) => `${face}/${level}/${i}/${j}`;
+
+/** The size of one cell at a level, in planet radii, roughly. */
+const cellSize = (level) => Math.PI / 2 / CELLS / 2 ** level;
+
+/** Where a patch lies: its middle on the ball, and how far its corners are from there. */
+function patchPlace(face, level, i, j) {
+  const size = 2 / 2 ** level, u = -1 + i * size, v = -1 + j * size;
+  const centre = faceToBall(face, u + size / 2, v + size / 2);
+  let reach = 0;
+  for (let c = 0; c < 4; c++) {
+    const p = faceToBall(face, u + (c & 1) * size, v + (c >> 1) * size);
+    reach = Math.max(reach, Math.hypot(p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]));
+  }
+  return { centre, reach };
+}
+
+const W = SIDE + 2;
+const places = new Float64Array(W * W * 3), heights = new Float64Array(W * W);
+
+/** The points in a patch: the grid, then a skirt hanging from its rim to hide gaps between levels. */
+const POINTS = SIDE * SIDE + 4 * SIDE;
+
+/**
+ * Works out one patch. `climate(x, y, z, height)` gives two numbers from 0 to 1,
+ * warmth and rain. The result can be handed from a worker without copying.
+ */
+function buildPatch(terrain, climate, face, level, i, j) {
+  const size = 2 / 2 ** level, step = size / CELLS;
+  const u0 = -1 + i * size, v0 = -1 + j * size;
+  const finest = 0.5 / cellSize(level);
+  const origin = faceToBall(face, u0 + size / 2, v0 + size / 2);
+  const p = [0, 0, 0];
+
+  // One extra row on every side, so that slopes at the rim match the neighbour's.
+  let low = Infinity, high = -Infinity;
+  for (let b = 0; b < W; b++) {
+    for (let a = 0; a < W; a++) {
+      const at = b * W + a;
+      ballPoint(face, u0 + (a - 1) * step, v0 + (b - 1) * step, p);
+      const h = terrain.height(p[0], p[1], p[2], finest);
+      heights[at] = h;
+      places[at * 3] = p[0] * (1 + h) - origin[0];
+      places[at * 3 + 1] = p[1] * (1 + h) - origin[1];
+      places[at * 3 + 2] = p[2] * (1 + h) - origin[2];
+      if (a > 0 && b > 0 && a < W - 1 && b < W - 1) { low = Math.min(low, h); high = Math.max(high, h); }
+    }
+  }
+
+  const buffer = new ArrayBuffer(POINTS * STRIDE);
+  const floats = new Float32Array(buffer), slopes = new Int16Array(buffer), bytes = new Uint8Array(buffer);
+  const skirt = cellSize(level) * 2 + (high - low) * 0.1;
+  const put = (n, a, b, drop) => {
+    const at = (b + 1) * W + a + 1, o = n * (STRIDE / 4), k = n * STRIDE;
+    const x = places[at * 3], y = places[at * 3 + 1], z = places[at * 3 + 2], h = heights[at];
+    const r = 1 + h, dx = (x + origin[0]) / r, dy = (y + origin[1]) / r, dz = (z + origin[2]) / r;
+    floats[o] = x - dx * drop; floats[o + 1] = y - dy * drop; floats[o + 2] = z - dz * drop;
+    floats[o + 3] = h;
+    // The slope: at right angles to the lines between the points on either side.
+    const l = (at - 1) * 3, e = (at + 1) * 3, s = (at - W) * 3, t = (at + W) * 3;
+    const ax = places[e] - places[l], ay = places[e + 1] - places[l + 1], az = places[e + 2] - places[l + 2];
+    const bx = places[t] - places[s], by = places[t + 1] - places[s + 1], bz = places[t + 2] - places[s + 2];
+    let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    const long = 32767 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+    slopes[k / 2 + 8] = Math.round(nx * long); slopes[k / 2 + 9] = Math.round(ny * long); slopes[k / 2 + 10] = Math.round(nz * long);
+    const [warmth, rain] = climate(dx, dy, dz, h);
+    bytes[k + 22] = Math.round(warmth * 255); bytes[k + 23] = Math.round(rain * 255);
+  };
+  let n = 0;
+  for (let b = 0; b < SIDE; b++) for (let a = 0; a < SIDE; a++) put(n++, a, b, 0);
+  for (let a = 0; a < SIDE; a++) put(n++, a, 0, skirt);
+  for (let a = 0; a < SIDE; a++) put(n++, a, CELLS, skirt);
+  for (let b = 0; b < SIDE; b++) put(n++, 0, b, skirt);
+  for (let b = 0; b < SIDE; b++) put(n++, CELLS, b, skirt);
+  return { buffer, origin, low, high };
+}
+
+// The extra row may lie past the edge of the face. There the folding formula no
+// longer holds, so the point is taken round the corner onto the next face.
+function ballPoint(face, u, v, out) {
+  const over = Math.abs(u) > 1 ? (Math.abs(v) > 1 ? 3 : 1) : Math.abs(v) > 1 ? 2 : 0;
+  if (over === 0) return faceToBall(face, u, v, out);
+  const [n, a, b] = FACES[face];
+  let du = u, dv = v, dn = 1;
+  if (over & 1) { dn -= Math.abs(u) - 1; du = Math.sign(u); }
+  if (over & 2) { dn -= Math.abs(v) - 1; dv = Math.sign(v); }
+  const x = [0, 1, 2].map((k) => n[k] * dn + a[k] * du + b[k] * dv);
+  const x2 = x[0] * x[0], y2 = x[1] * x[1], z2 = x[2] * x[2];
+  out[0] = x[0] * Math.sqrt(1 - y2 / 2 - z2 / 2 + y2 * z2 / 3);
+  out[1] = x[1] * Math.sqrt(1 - z2 / 2 - x2 / 2 + z2 * x2 / 3);
+  out[2] = x[2] * Math.sqrt(1 - x2 / 2 - y2 / 2 + x2 * y2 / 3);
+  return out;
+}
+
+/** The triangles, the same for every patch. */
+function patchTriangles() {
+  const list = [];
+  const quad = (a, b, c, d) => list.push(a, b, c, b, d, c);
+  for (let b = 0; b < CELLS; b++) for (let a = 0; a < CELLS; a++) { const k = b * SIDE + a; quad(k, k + 1, k + SIDE, k + SIDE + 1); }
+  const skirt = SIDE * SIDE, top = CELLS * SIDE;
+  for (let a = 0; a < CELLS; a++) {
+    quad(skirt + a, skirt + a + 1, a, a + 1);
+    quad(top + a, top + a + 1, skirt + SIDE + a, skirt + SIDE + a + 1);
+    quad(skirt + 2 * SIDE + a, a * SIDE, skirt + 2 * SIDE + a + 1, (a + 1) * SIDE);
+    quad(a * SIDE + CELLS, skirt + 3 * SIDE + a, (a + 1) * SIDE + CELLS, skirt + 3 * SIDE + a + 1);
+  }
+  return new Uint16Array(list);
+}
+return { CELLS, SIDE, DEEPEST, STRIDE, FACES, faceToBall, patchKey, cellSize, patchPlace, POINTS, buildPatch, patchTriangles };
+})();
+
+// src/planet/ground.js
+const module8 = (() => {
+// Chooses which patches to draw. Near the camera the ground is split finely, far
+// away coarsely, so that every triangle covers a few pixels at most. Patches that
+// are still being made are covered by their larger parent.
+
+const { patchKey, patchPlace, cellSize, DEEPEST } = module7;
+const { dot, length, scale, clamp } = module1;
+
+class Ground {
+  /** `terrain` gives the lowest and highest ground; `limit` is how many patches to keep. */
+  constructor(terrain, limit = 1400) {
+    this.terrain = terrain;
+    this.limit = limit;
+    this.patches = new Map();
+    this.waiting = new Set();
+    this.places = new Map();
+    this.frame = 0;
+    this.onDrop = () => {};
+  }
+
+  /** Takes in a finished patch. */
+  put(face, level, i, j, patch) {
+    const key = patchKey(face, level, i, j);
+    this.waiting.delete(key);
+    this.patches.set(key, { ...patch, key, level, used: this.frame });
+  }
+
+  place(key, face, level, i, j) {
+    let place = this.places.get(key);
+    if (!place) {
+      if (this.places.size > 20000) this.places.clear();
+      this.places.set(key, place = patchPlace(face, level, i, j));
+    }
+    return place;
+  }
+
+  /**
+   * view: { position, forward, planes, pixel, cell }. planes are the inward normals
+   * of the four sides of the picture, or null to look everywhere. pixel is the angle
+   * of one pixel, and cell the wanted size of a square of the ground in pixels.
+   * Returns { draw, want }: patches to draw now, and missing ones, most urgent first.
+   */
+  select(view) {
+    this.frame++;
+    const draw = [], want = [];
+    const { terrain } = this;
+    const far = length(view.position), up = scale(view.position, 1 / far);
+    // The ball that hides what is behind it: the sea, or else the lowest ground.
+    const hides = terrain.hasSea ? 1 : 1 + terrain.lowest;
+    const camera = { ...view, far, up, hides, horizon: Math.acos(clamp(hides / far, -1, 1)) };
+    for (let face = 0; face < 6; face++) this.visit(camera, face, 0, 0, 0, terrain.lowest, terrain.highest, draw, want);
+    want.sort((a, b) => a.level - b.level || b.size - a.size);
+    return { draw, want };
+  }
+
+  /** Draws a patch or its parts. Gives false if there is nothing to draw it with yet. */
+  visit(camera, face, level, i, j, low, high, draw, want) {
+    const key = patchKey(face, level, i, j);
+    const patch = this.patches.get(key);
+    const place = this.place(key, face, level, i, j);
+    if (patch) { low = patch.low; high = patch.high; patch.used = this.frame; }
+
+    const middle = 1 + (low + high) / 2;
+    const reach = place.reach * (1 + high) + (high - low) / 2 + cellSize(level) * 2;
+    const x = place.centre[0] * middle - camera.position[0], y = place.centre[1] * middle - camera.position[1], z = place.centre[2] * middle - camera.position[2];
+    const away = Math.sqrt(x * x + y * y + z * z);
+    const seen = this.visible(camera, place, x, y, z, reach, away, high);
+    // The first two levels are always kept, so that a fast turn never shows a hole.
+    if (!seen && level > 1) return true;
+
+    const near = Math.max(away - reach, 1e-7);
+    const size = cellSize(level) / near / camera.pixel;
+    if (!patch) { want.push({ key, face, level, i, j, size }); return !seen; }
+    if (level < DEEPEST && size > camera.cell) {
+      const parts = [], missing = [];
+      let whole = true;
+      for (let c = 0; c < 4; c++) if (!this.visit(camera, face, level + 1, i * 2 + (c & 1), j * 2 + (c >> 1), low, high, parts, missing)) whole = false;
+      for (const m of missing) want.push(m);
+      if (whole) { for (const q of parts) draw.push(q); return true; }
+    } else if (level === 0) {
+      for (let c = 0; c < 4; c++) if (!this.patches.has(patchKey(face, 1, c & 1, c >> 1))) want.push({ key: patchKey(face, 1, c & 1, c >> 1), face, level: 1, i: c & 1, j: c >> 1, size: 0 });
+    }
+    if (seen) draw.push(patch);
+    return true;
+  }
+
+  visible(camera, place, x, y, z, reach, away, high) {
+    if (away <= reach) return true;
+    // Behind the edge of the ball? Even the highest point of the patch would have to rise over it.
+    const angle = Math.acos(clamp(dot(camera.up, place.centre), -1, 1)) - 2 * Math.asin(Math.min(1, place.reach / 2));
+    const over = camera.horizon + Math.acos(clamp(camera.hides / (1 + Math.max(high, camera.hides - 1)), -1, 1));
+    if (angle > over + 1e-6) return false;
+    if (camera.planes) for (const n of camera.planes) if (n[0] * x + n[1] * y + n[2] * z < -reach) return false;
+    return true;
+  }
+
+  /** Forgets the patches that were not looked at for longest, if there are too many. */
+  tidy() {
+    if (this.patches.size <= this.limit) return;
+    const old = [...this.patches.values()].filter((p) => p.used < this.frame && p.level > 1).sort((a, b) => a.used - b.used || b.level - a.level);
+    for (const p of old.slice(0, this.patches.size - this.limit)) { this.patches.delete(p.key); this.onDrop(p); }
+  }
+}
+return { Ground };
+})();
+
+// src/planet/climate.js
+const module9 = (() => {
+/** Warmth and rain at a place, both from 0 to 1. */
+function createClimate() {
+  return () => [0.5, 0.5];
+}
+return { createClimate };
+})();
+
+// src/planet/world.js
+const module10 = (() => {
+// Holds the planet on show. When a slider changes the ground, the new planet is
+// made behind the old one, and takes its place once it covers the view.
+
+const { Terrain } = module6;
+const { Ground } = module8;
+const { createClimate } = module9;
+const { SLIDERS } = module5;
+
+const SHAPES = ['seed', ...SLIDERS.filter((s) => s.rebuild).map((s) => s.id)];
+const sameShape = (a, b) => SHAPES.every((id) => a[id] === b[id]);
+/** A new planet is shown after this long, even if some of it is still coarse. */
+const PATIENCE = 700;
+
+class World {
+  constructor(maker, drop) {
+    this.maker = maker;
+    this.drop = drop;
+    this.current = null; this.next = null; this.later = null;
+    this.count = 0;
+    maker.onPatch = (planet, job) => planet.ground.put(job.face, job.level, job.i, job.j, job.patch);
+  }
+
+  /** Asks for a planet. Changes that do not touch the ground take effect at once. */
+  show(settings) {
+    const newest = this.next ?? this.current;
+    if (newest && sameShape(newest.settings, settings)) {
+      newest.settings = settings;
+      if (this.current && sameShape(this.current.settings, settings)) this.current.settings = settings;
+      this.later = null;
+    } else if (this.next) this.later = settings; // One at a time: a dragged slider skips the values in between.
+    else this.start(settings);
+  }
+
+  start(settings) {
+    const terrain = new Terrain(settings);
+    const planet = { id: ++this.count, settings, terrain, climate: createClimate(settings), ground: new Ground(terrain), since: null };
+    planet.ground.onDrop = this.drop;
+    this.maker.setPlanet(planet);
+    if (this.current) this.next = planet; else this.current = planet;
+    this.later = null;
+  }
+
+  /** The patches to draw for a view. Starts on missing ones, and changes planets when it is time. */
+  frame(look, cell, now) {
+    const { next } = this;
+    let missing;
+    if (next) {
+      const time = now();
+      next.since ??= time;
+      const seen = next.ground.select({ ...look, cell });
+      const whole = seen.draw.length > 0 && !seen.want.some((w) => w.level < 2);
+      if (seen.want.length === 0 || (whole && time - next.since > PATIENCE)) {
+        for (const patch of this.current.ground.patches.values()) this.drop(patch);
+        this.current = next;
+        this.next = null;
+        if (this.later) this.start(this.later);
+      } else missing = seen.want;
+    }
+    const { draw, want } = this.current.ground.select({ ...look, cell });
+    this.maker.work(missing ?? (this.next ? [] : want), now);
+    this.current.ground.tidy();
+    /** How many patches are still to come: 0 when the picture is finished. */
+    this.missing = (missing ?? want).length + (this.later || this.next ? 1 : 0);
+    return draw;
+  }
+
+  get settings() { return (this.later ?? this.next?.settings ?? this.current?.settings); }
+}
+return { World };
+})();
+
+// src/planet/maker.js
+const module11 = (() => {
+// Makes patches of ground, in the background where the browser allows it. The
+// same code runs in the background workers and, without them, on the page itself.
+
+const { Terrain } = module6;
+const { buildPatch } = module7;
+const { createClimate } = module9;
+
+/** What a worker does with each message. `post(message, transfer)` sends the answer. */
+function createWorkerBody(post) {
+  let planet = null;
+  return (message) => {
+    if (message.settings) {
+      const terrain = new Terrain(message.settings, message.known);
+      planet = { id: message.id, terrain, climate: createClimate(message.settings) };
+    } else if (planet && planet.id === message.id) {
+      const patch = buildPatch(planet.terrain, planet.climate, message.face, message.level, message.i, message.j);
+      post({ ...message, patch }, [patch.buffer]);
+    }
+  };
+}
+
+class Maker {
+  /** `startWorker()` gives a new worker, or throws; `count` is how many to start. */
+  constructor(startWorker, count) {
+    this.workers = [];
+    this.planet = null;
+    this.asked = new Map();
+    this.onPatch = () => {};
+    try {
+      for (let n = 0; n < count; n++) this.add(startWorker());
+    } catch { this.giveUp(); }
+  }
+
+  add(worker) {
+    const entry = { worker, busy: 0, answered: false };
+    worker.onmessage = ({ data }) => {
+      entry.busy--; entry.answered = true;
+      this.finish(data);
+    };
+    worker.onerror = (event) => { event?.preventDefault?.(); this.giveUp(); };
+    this.workers.push(entry);
+  }
+
+  /** Without working workers everything is made on the page, a few milliseconds per picture. */
+  giveUp() {
+    for (const { worker } of this.workers) { try { worker.terminate(); } catch { /* it is gone already */ } }
+    this.workers = [];
+    this.asked.clear();
+  }
+
+  setPlanet(planet) {
+    this.planet = planet;
+    this.asked.clear();
+    for (const { worker } of this.workers) worker.postMessage({ id: planet.id, settings: planet.settings, known: planet.terrain.known });
+  }
+
+  finish(data) {
+    // An answer about a planet that has been replaced meanwhile is thrown away.
+    if (!this.planet || data.id !== this.planet.id) return;
+    this.asked.delete(data.key);
+    this.onPatch(this.planet, data);
+  }
+
+  /** Starts on the most urgent of the missing patches. `now` and `budget` are in milliseconds. */
+  work(want, now, budget = 7) {
+    const { planet } = this;
+    if (!planet) return;
+    if (this.workers.length) {
+      for (const job of want) {
+        if (this.asked.has(job.key)) continue;
+        const free = this.workers.reduce((a, b) => (b.busy < a.busy ? b : a));
+        if (free.busy >= 3) break;
+        free.busy++;
+        this.asked.set(job.key, now());
+        free.worker.postMessage({ id: planet.id, key: job.key, face: job.face, level: job.level, i: job.i, j: job.j });
+      }
+      // Workers that never answer at all are as good as none.
+      for (const at of this.asked.values()) if (now() - at > 6000 && !this.workers.some((w) => w.answered)) { this.giveUp(); break; }
+      return;
+    }
+    const start = now();
+    for (const { key, face, level, i, j } of want) {
+      this.finish({ id: planet.id, key, face, level, i, j, patch: buildPatch(planet.terrain, planet.climate, face, level, i, j) });
+      if (now() - start > budget) break;
+    }
+  }
+}
+return { createWorkerBody, Maker };
+})();
+
+// src/render/gl.js
+const module12 = (() => {
+// Thin helpers over WebGL2.
+
+function compile(gl, type, source, name) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+    throw new Error(`${name}: ${gl.getShaderInfoLog(shader)}`);
+  }
+  return shader;
+}
+
+const HEAD = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp samplerCube;\n';
+
+/** A program with its uniforms by name: `program.u.name` is a place, or undefined if the shader does not use it. */
+function createProgram(gl, name, vertex, fragment, attributes = []) {
+  const program = gl.createProgram();
+  const v = compile(gl, gl.VERTEX_SHADER, HEAD + vertex, `${name} vertex`);
+  const f = compile(gl, gl.FRAGMENT_SHADER, HEAD + fragment, `${name} fragment`);
+  gl.attachShader(program, v);
+  gl.attachShader(program, f);
+  attributes.forEach((a, i) => gl.bindAttribLocation(program, i, a));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(`${name}: ${gl.getProgramInfoLog(program)}`);
+  gl.deleteShader(v);
+  gl.deleteShader(f);
+  const u = {};
+  const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) ?? 0;
+  for (let i = 0; i < count; i++) {
+    const { name: id } = gl.getActiveUniform(program, i);
+    u[id.replace(/\[0\]$/, '')] = gl.getUniformLocation(program, id);
+  }
+  return { program, u };
+}
+
+/** Sets uniforms: numbers, or arrays of 2, 3, 4 or 9 numbers. Textures are bound to units in order. */
+function setUniforms(gl, { u }, values, textures = {}) {
+  for (const [name, value] of Object.entries(values)) {
+    const place = u[name];
+    if (!place) continue;
+    if (typeof value === 'number') gl.uniform1f(place, value);
+    else if (value.length === 2) gl.uniform2fv(place, value);
+    else if (value.length === 3) gl.uniform3fv(place, value);
+    else if (value.length === 4) gl.uniform4fv(place, value);
+    else gl.uniformMatrix3fv(place, false, value);
+  }
+  let unit = 0;
+  for (const [name, { target, texture }] of Object.entries(textures)) {
+    if (!u[name]) continue;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(target, texture);
+    gl.uniform1i(u[name], unit++);
+  }
+}
+
+function createTexture(gl, { width, height, format, layout, type, data = null, filter = gl.LINEAR, wrap = gl.CLAMP_TO_EDGE }) {
+  const texture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, format, width, height, 0, layout, type, data);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+  return { target: gl.TEXTURE_2D, texture };
+}
+return { createProgram, setUniforms, createTexture };
+})();
+
+// src/render/shaders.js
+const module13 = (() => {
+// The programs that run on the graphics card.
+
+const GROUND_VERTEX = `
+in vec3 aPlace; in float aHeight; in vec3 aSlope; in vec2 aClimate;
+uniform vec3 uOrigin; // The middle of the patch, seen from the camera.
+uniform vec3 uRight, uUp, uForward;
+uniform vec4 uLens; // wide, tall, near, far
+out vec3 vPlace; out vec3 vSlope; out float vHeight; out vec2 vClimate;
+void main() {
+  vec3 p = uOrigin + aPlace;
+  float z = dot(p, uForward);
+  vPlace = p; vSlope = aSlope; vHeight = aHeight; vClimate = aClimate;
+  float n = uLens.z, f = uLens.w;
+  gl_Position = vec4(dot(p, uRight) / uLens.x, dot(p, uUp) / uLens.y, ((f + n) * z - 2.0 * f * n) / (f - n), z);
+}`;
+
+const GROUND_FRAGMENT = `
+in vec3 vPlace; in vec3 vSlope; in float vHeight; in vec2 vClimate;
+uniform vec3 uSun;
+out vec4 colour;
+void main() {
+  float light = max(dot(normalize(vSlope), uSun), 0.0) + 0.03;
+  vec3 c = vHeight < 0.0 ? vec3(0.25, 0.4, 0.6) : vec3(0.75, 0.7, 0.6);
+  colour = vec4(pow(c * light, vec3(1.0 / 2.2)), 1.0);
+}`;
+return { GROUND_VERTEX, GROUND_FRAGMENT };
+})();
+
+// src/render/renderer.js
+const module14 = (() => {
+// Draws the planet with WebGL2.
+
+const { createProgram, setUniforms } = module12;
+const { GROUND_VERTEX, GROUND_FRAGMENT } = module13;
+const { patchTriangles, STRIDE } = module7;
+const { sub } = module1;
+
+const POINT = ['aPlace', 'aHeight', 'aSlope', 'aClimate'];
+
+class Renderer {
+  constructor(gl) {
+    this.gl = gl;
+    this.ground = createProgram(gl, 'ground', GROUND_VERTEX, GROUND_FRAGMENT, POINT);
+    const list = patchTriangles();
+    this.count = list.length;
+    this.triangles = gl.createBuffer();
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.triangles);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, list, gl.STATIC_DRAW);
+  }
+
+  /** Moves a patch to the graphics card; its numbers are not needed here any more. */
+  upload(patch) {
+    const { gl } = this;
+    patch.points = gl.createBuffer();
+    patch.array = gl.createVertexArray();
+    gl.bindVertexArray(patch.array);
+    gl.bindBuffer(gl.ARRAY_BUFFER, patch.points);
+    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(patch.buffer), gl.STATIC_DRAW);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, STRIDE, 0);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, STRIDE, 12);
+    gl.vertexAttribPointer(2, 3, gl.SHORT, true, STRIDE, 16);
+    gl.vertexAttribPointer(3, 2, gl.UNSIGNED_BYTE, true, STRIDE, 22);
+    for (let i = 0; i < 4; i++) gl.enableVertexAttribArray(i);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.triangles);
+    gl.bindVertexArray(null);
+    patch.buffer = null;
+  }
+
+  drop(patch) {
+    this.gl.deleteBuffer(patch.points);
+    this.gl.deleteVertexArray(patch.array);
+  }
+
+  draw({ look, patches, sun, width, height }) {
+    const { gl } = this;
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0, 0, 0, 1);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(this.ground.program);
+    setUniforms(gl, this.ground, { uRight: look.right, uUp: look.up, uForward: look.forward, uLens: [look.wide, look.tall, look.near, look.far], uSun: sun });
+    for (const patch of patches) {
+      if (patch.points === undefined) this.upload(patch);
+      gl.uniform3fv(this.ground.u.uOrigin, sub(patch.origin, look.position));
+      gl.bindVertexArray(patch.array);
+      gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_SHORT, 0);
+    }
+    gl.bindVertexArray(null);
+  }
+}
+return { Renderer };
+})();
+
+// src/app/input.js
+const module15 = (() => {
+// Turns the mouse, fingers and wheel into movements of the camera.
+
+const { clamp } = module1;
+
+/**
+ * Listens on the picture. `moves` has: drag(dx, dy, pixelsPerSecond | null), turn(dx, dy),
+ * zoom(factor), spin(angle), and press() for the moment something touches the planet.
+ */
+function listenToPointers(element, moves) {
+  const held = new Map();
+  let speed = [0, 0], last = 0, turning = false;
+
+  const middle = () => {
+    const list = [...held.values()];
+    return [list.reduce((s, p) => s + p[0], 0) / list.length, list.reduce((s, p) => s + p[1], 0) / list.length];
+  };
+  const pair = () => {
+    const [a, b] = [...held.values()];
+    return { far: Math.max(8, Math.hypot(a[0] - b[0], a[1] - b[1])), angle: Math.atan2(b[1] - a[1], b[0] - a[0]) };
+  };
+
+  element.addEventListener('pointerdown', (event) => {
+    element.setPointerCapture?.(event.pointerId);
+    held.set(event.pointerId, [event.clientX, event.clientY]);
+    turning = event.button === 2 || event.shiftKey || event.ctrlKey;
+    speed = [0, 0]; last = event.timeStamp;
+    moves.press();
+  });
+
+  element.addEventListener('pointermove', (event) => {
+    if (!held.has(event.pointerId)) return;
+    const from = middle(), before = held.size === 2 ? pair() : null;
+    held.set(event.pointerId, [event.clientX, event.clientY]);
+    const to = middle(), dx = to[0] - from[0], dy = to[1] - from[1];
+    if (before) {
+      const after = pair();
+      moves.zoom(before.far / after.far);
+      let angle = after.angle - before.angle;
+      if (angle > Math.PI) angle -= 2 * Math.PI; else if (angle < -Math.PI) angle += 2 * Math.PI;
+      moves.spin(-angle);
+      moves.turn(0, dy);
+      return;
+    }
+    if (held.size > 2) return;
+    if (turning) { moves.turn(dx, dy); return; }
+    moves.drag(dx, dy);
+    const time = Math.max(1, event.timeStamp - last), part = Math.min(1, time / 60);
+    speed = [speed[0] + (dx / time * 1000 - speed[0]) * part, speed[1] + (dy / time * 1000 - speed[1]) * part];
+    last = event.timeStamp;
+  });
+
+  const release = (event) => {
+    if (!held.delete(event.pointerId)) return;
+    // Let go while moving, and the planet glides on. A hand that had stopped leaves it still.
+    if (held.size === 0 && !turning && event.type === 'pointerup' && event.timeStamp - last < 80) moves.glide(speed.map((v) => clamp(v, -2500, 2500)));
+    speed = [0, 0];
+  };
+  element.addEventListener('pointerup', release);
+  element.addEventListener('pointercancel', release);
+
+  element.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    const lines = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1;
+    moves.zoom(Math.exp(clamp(event.deltaY * lines, -240, 240) * 0.0016));
+  }, { passive: false });
+  element.addEventListener('contextmenu', (event) => event.preventDefault());
+}
+return { listenToPointers };
+})();
+
+// src/app/app.js
+const module16 = (() => {
+// The running program: one planet, one camera, one picture after another.
+
+const { Orbit, lookFrom, surface } = module2;
+const { World } = module10;
+const { Maker } = module11;
+const { Renderer } = module14;
+const { listenToPointers } = module15;
+const { normalize } = module1;
+
+const TURN = 0.006; // Radians for one pixel of turning.
+
+class App {
+  /** `page`: { canvas, startWorker, cores, ratio() }. */
+  constructor(page, settings) {
+    this.page = page;
+    this.canvas = page.canvas;
+    const gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+    if (!gl) throw new Error('no WebGL2');
+    this.renderer = new Renderer(gl);
+    this.maker = new Maker(page.startWorker, Math.max(1, Math.min(4, page.cores - 1)));
+    this.world = new World(this.maker, (patch) => this.renderer.drop(patch));
+    this.orbit = new Orbit();
+    this.world.show(settings);
+    listenToPointers(this.canvas, {
+      press: () => { this.orbit.drift = [0, 0]; },
+      drag: (dx, dy) => this.orbit.drag(dx, dy, this.pixel),
+      glide: (speed) => { this.orbit.drift = speed; },
+      turn: (dx, dy) => { this.orbit.spin(dx * TURN); this.orbit.leanBy(-dy * TURN); },
+      zoom: (factor) => this.orbit.zoom(factor),
+      spin: (angle) => this.orbit.spin(angle),
+    });
+    this.last = 0;
+  }
+
+  /** Draws one picture. `time` is in milliseconds. */
+  frame(time) {
+    const dt = Math.min(0.1, Math.max(0, (time - this.last) / 1000));
+    this.last = time;
+    const { canvas, orbit, world } = this;
+    const ratio = Math.min(2, this.page.ratio());
+    const width = Math.max(1, Math.round(canvas.clientWidth * ratio)), height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    orbit.step(dt, this.pixel ?? 0.001);
+    const { terrain } = world.current;
+    const pose = orbit.pose(terrain);
+    const look = lookFrom(pose, width, height, surface(terrain, normalize(pose.position)), terrain);
+    this.pixel = look.pixel * ratio; // The angle of one pixel of the page.
+    const patches = world.frame(look, 6, () => performance.now());
+    this.renderer.draw({ look, patches, sun: normalize([0.7, 0.35, 0.6]), width, height });
+  }
+}
+return { App };
+})();
+
+// src/app/main.js
+const module17 = (() => {
+const { App } = module16;
+const { settingsFromSeed } = module5;
+
+const canvas = document.getElementById('planet');
+const program = URL.createObjectURL(new Blob([document.getElementById('worker').textContent], { type: 'text/javascript' }));
+const app = new App({
+  canvas,
+  startWorker: () => new Worker(program),
+  cores: navigator.hardwareConcurrency || 2,
+  ratio: () => window.devicePixelRatio || 1,
+}, settingsFromSeed('quiet-heron-512'));
+const next = (time) => { app.frame(time); requestAnimationFrame(next); };
+requestAnimationFrame(next);
+return {  };
+})();
+</script>
+</body>
+</html>
