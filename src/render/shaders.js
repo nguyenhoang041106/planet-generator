@@ -3,6 +3,8 @@
 
 import { AIR } from './air.js';
 import { NOISE } from './noise3d.js';
+import { CLOUDS } from './clouds.js';
+import { RINGS } from './rings.js';
 
 // How many waves of noise fit on one planet radius: water, the edge of the ice, lava.
 export const WAVES = [900, 5200, 21000];
@@ -42,6 +44,8 @@ uniform vec2 uShift;          // The temperature and rainfall sliders.
 uniform float uLights, uLava, uSea, uTime, uAirless;
 ${AIR}
 ${NOISE}
+${CLOUDS}
+${RINGS}
 out vec4 colour;
 
 const float FREQUENCY[5] = float[5](${GRAIN.map((f) => f.toFixed(1)).join(', ')});
@@ -84,7 +88,7 @@ void main() {
   vec3 n = normalize(up * dot(flat_, up) + lean - rough * (0.4 + 1.2 * bare) * (1.0 - 0.6 * snow));
   float high = dot(up, uSun);
   // A hillside facing the sun is still dark once the sun has set for the place itself.
-  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0) * smoothstep(-0.06, 0.03, high);
+  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0) * smoothstep(-0.06, 0.03, high) * underClouds(vPlace, p) * underRing(p);
   float day = dayAt(p);
   vec3 sky = skyAbove(day) * (0.65 + 0.35 * dot(n, up));
   vec3 night = vec3(0.0022, 0.0028, 0.0042);
@@ -128,8 +132,14 @@ uniform vec2 uShift;
 uniform float uLava;
 uniform float uTime, uExposure;
 uniform int uSteps;
+uniform vec3 uCloudColour;
+uniform vec3 uPole;     // The pole of the Milky Way, in the sky.
+uniform float uStars;    // 0 leaves the Milky Way out.
+uniform mat3 mSky;
 ${AIR}
 ${NOISE}
+${CLOUDS}
+${RINGS}
 out vec4 colour;
 
 const vec3 WAVES = vec3(${WAVES.map((f) => f.toFixed(1)).join(', ')});
@@ -139,6 +149,8 @@ vec3 film(vec3 x) { // Bright light turns white softly, as on film.
   return pow(clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0), vec3(1.0 / 2.2));
 }
 float dots(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+const vec3 NIGHT = vec3(0.0016, 0.0024, 0.0036); // What the air glows with by itself.
 
 vec3 skyLight(vec3 o, vec3 d) {
   vec2 air = ball(o, d, AIR_TOP);
@@ -162,11 +174,11 @@ vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
   if (dot(n, d) > -0.02) n = normalize(n - d * (dot(n, d) + 0.02));
   float facing = clamp(-dot(n, d), 0.0, 1.0);
   float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-  vec3 sun = sunThrough(p) * SUNLIGHT;
+  vec3 sun = sunThrough(p) * SUNLIGHT * underClouds(d * far, p) * underRing(p);
   float high = dot(p, uSun);
 
   vec3 clear = exp(-uTake * depth * 1.6);
-  vec3 body = floorLight * clear + uDeep * (1.0 - clear) * (sun * max(high, 0.0) + 0.12 * smoothstep(-0.12, 0.3, high));
+  vec3 body = floorLight * clear + uDeep * (1.0 - clear) * (sun * max(high, 0.0) + 0.12 * smoothstep(-0.12, 0.3, high) + NIGHT * 1.5);
 
   // The sun in the water: many small mirrors, spread by the waves.
   float a = 0.0035 + rough * 2.0;
@@ -175,7 +187,7 @@ vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
   float spot = min(a / (PI * k * k), 60.0) * (0.02 + 0.98 * pow(1.0 - max(dot(h, uSun), 0.0), 5.0)) * 0.25 / max(facing, 0.15);
   vec3 r = reflect(d, n);
   r = normalize(r + p * max(0.0, 0.02 - dot(r, p)));
-  return mix(body, skyLight(p * 1.0002, r), mirror) + sun * spot * smoothstep(-0.02, 0.06, high);
+  return mix(body, skyLight(p * 1.0002, r) + NIGHT, mirror) + sun * spot * smoothstep(-0.02, 0.06, high);
 }
 
 const float ICE = ${ICE.toFixed(1)};
@@ -205,8 +217,47 @@ vec4 seaIce(vec3 d, float far) {
   if (cover <= 0.0) return vec4(0.0);
   float leads = smoothstep(0.02, 0.09, abs(noiseAt(uCrust[1] + d * far * CRUST.y).w + 0.3 * noiseAt(uCrust[2] + d * far * CRUST.z).w));
   float high = dot(p, uSun);
-  vec3 white = vec3(0.72, 0.8, 0.86) * (sunThrough(p) * SUNLIGHT / PI * max(high, 0.0) + skyAbove(dayAt(p)) + 0.003);
+  vec3 white = vec3(0.72, 0.8, 0.86) * (sunThrough(p) * underClouds(d * far, p) * underRing(p) * SUNLIGHT / PI * max(high, 0.0) + skyAbove(dayAt(p)) + 0.003);
   return vec4(white, cover * mix(0.55, 1.0, leads));
+}
+
+// A faint band of countless stars, with dark lanes of dust.
+vec3 milkyWay(vec3 d) {
+  vec3 s = mSky * d;
+  float off = dot(s, uPole) + 0.05 * noiseAt(s * 1.1, 0.0).w;
+  if (abs(off) > 0.5) return vec3(0.0);
+  float near = exp(-off * off * 90.0), band = 0.45 * exp(-off * off * 22.0) + 0.55 * near;
+  float a = noiseAt(s * 2.3, 0.0).w * 0.4 + noiseAt(s * 7.7 + 3.0, 0.0).w * 0.3 + noiseAt(s * 19.0, 0.0).w * 0.22 + noiseAt(s * 47.0).w * 0.16 + noiseAt(s * 110.0).w * 0.1;
+  float dust = noiseAt(s * 3.1 + 5.0, 0.0).w * 0.5 + noiseAt(s * 9.0 + 1.0, 0.0).w * 0.35 + noiseAt(s * 27.0 + 2.0, 0.0).w * 0.25 + noiseAt(s * 71.0).w * 0.14;
+  dust = smoothstep(0.0, 0.3, dust + 0.28 * exp(-off * off * 700.0) - 0.16);
+  float light = band * max(0.62 + 0.9 * a, 0.0) * (1.0 - 0.8 * dust * near);
+  return mix(vec3(0.6, 0.74, 1.0), vec3(1.0, 0.86, 0.72), clamp(near * 0.8 + dust * 0.3, 0.0, 1.0)) * light * 0.03;
+}
+// A bright sky drowns the stars.
+vec3 starsBehind(vec3 light, vec3 glow, bool open) {
+  return open ? light * exp(-70.0 * dot(glow, vec3(0.3, 0.5, 0.2))) : light;
+}
+
+// The clouds on the ray, and how much they hide in w.
+vec4 clouds(vec3 d, float far, bool above) {
+  vec3 away = d * far, p = uEye + away, up = normalize(p);
+  vec3 slope;
+  float thick = cloudAt(away, up, 7, -1.0, slope);
+  if (thick <= 0.0) return vec4(0.0);
+  float high = dot(up, uSun);
+  // Clouds towards the sun throw shade on those behind them.
+  vec3 aside = uSun - up * high;
+  float shade = cloudAt(away + aside * 0.012, normalize(p + aside * 0.012), 5, -1.0) * 0.6 + cloudAt(away + aside * 0.035, normalize(p + aside * 0.035), 4, -1.0) * 0.4;
+  float relief = clamp(1.0 - 0.9 * dot(slope, aside), 0.3, 1.6);
+  float lit = exp(-1.1 * shade) * mix(0.8, 1.0, thick) * relief;
+  float ahead = max(dot(d, uSun), 0.0);
+  vec3 sun = sunThrough(p) * SUNLIGHT / PI * underRing(p) * smoothstep(-0.12, 0.12, high);
+  vec3 c = above ? uCloudColour * (sun * (0.35 + 0.65 * max(high, 0.0)) * (0.3 + 1.0 * lit) + skyAbove(dayAt(p)) * 0.9 + 0.002)
+    : uCloudColour * (sun * (0.1 + 0.55 * exp(-2.4 * thick)) + skyAbove(dayAt(p)) * mix(0.9, 0.5, thick) + 0.002);
+  c += uCloudColour * sun * pow(ahead, 12.0) * exp(-3.0 * thick) * 1.4;
+  // A slanting ray goes through more of it. Close to the eye the layer fades, so that one can fly through.
+  float slant = 1.0 / max(abs(dot(d, up)), 0.5);
+  return vec4(c, (1.0 - exp(-3.6 * thick * slant)) * smoothstep(0.0, 0.006, far));
 }
 
 void main() {
@@ -231,19 +282,65 @@ void main() {
   }
   bool open = far > 1e8;
   vec2 air = ball(uEye, d, AIR_TOP);
-  if (air.y > 0.0) {
-    float from = max(air.x, 0.0), to = min(air.y, far);
-    bool inside = air.x < 0.0;
-    vec3 through, glow = scatter(uEye, d, from, to, uSteps, dots(gl_FragCoord.xy) * 0.6 + 0.2, inside ? 1.0 : open ? 0.0 : -1.0, through);
-    light = light * through + glow;
+  bool inside = air.x < 0.0 && air.y > 0.0, crosses = air.y > 0.0;
+  if (open && uStars > 0.0) light += milkyWay(d);
+
+  // The ring lies outside the air, so it is either behind all of it or in front.
+  vec4 ring = vec4(0.0);
+  bool ringFirst = false;
+  if (uRing > 0.0 && abs(d.y) > 1e-5) {
+    float t = -uEye.y / d.y;
+    if (t > 0.0 && t < far) {
+      vec3 p = uEye + d * t;
+      ring.w = ringAt(length(p));
+      if (ring.w > 0.0) {
+        vec2 dark = ball(p, uSun, 1.0);
+        float lit = dark.y > 0.0 ? 0.0 : 1.0;
+        // Seen from the side that is not lit, only what shines through.
+        float same = step(0.0, uEye.y * uSun.y), glance = pow(max(dot(d, uSun), 0.0), 8.0);
+        ring.rgb = uRingColour * (0.7 + 0.5 * ring.w) * SUNLIGHT / PI * lit * (0.25 + 0.75 * abs(uSun.y)) * (mix(0.35 * (1.0 - 0.6 * ring.w), 1.0, same) + 0.8 * glance) + 0.002;
+        ringFirst = !crosses || t < air.x;
+      }
+    }
   }
   if (open) {
     // The sun itself, and the glare round it.
     float c = dot(d, uSun);
-    vec3 through = air.y > 0.0 ? sunThrough(uEye) : vec3(1.0);
-    if (air.x > 0.0 && air.y > 0.0) through = sunThrough(uEye + d * air.x);
-    light += through * (smoothstep(0.99988, 0.99993, c) * 60.0 + 0.6 * pow(max(c, 0.0), 1800.0) + 0.05 * pow(max(c, 0.0), 90.0));
+    vec3 glare = vec3(smoothstep(0.99988, 0.99993, c) * 60.0 + 0.6 * pow(max(c, 0.0), 1800.0) + 0.05 * pow(max(c, 0.0), 90.0));
+    light += glare * (inside ? sunThrough(uEye) : vec3(1.0));
   }
+  if (!ringFirst) light = mix(light, ring.rgb, ring.w);
+
+  if (crosses) {
+    float from = max(air.x, 0.0), to = min(air.y, far);
+    float shift = dots(gl_FragCoord.xy) * 0.6 + 0.2;
+    // Where the ray passes the layer of clouds: from above on its way in, from below on its way out.
+    vec4 cloud = vec4(0.0);
+    float reach = -1.0;
+    if (uCloudLimit < 5.0) {
+      vec2 layer = ball(uEye, d, 1.0 + CLOUD_HEIGHT);
+      reach = layer.y < 0.0 ? -1.0 : layer.x > 0.0 ? layer.x : layer.y;
+      if (reach > 0.0 && reach < to) {
+        cloud = clouds(d, reach, layer.x > 0.0);
+        if (layer.x > 0.0) cloud.w *= smoothstep(0.0, 0.16, layer.y - layer.x); // Thin where the ray only grazes the layer.
+        if (!open) cloud.w *= smoothstep(0.0, 0.0015, far - reach); // No hard edge where a mountain stands in the layer.
+      }
+    }
+    vec3 through, glow;
+    if (cloud.w > 0.001) {
+      int part = max(uSteps / 2, 5);
+      glow = scatter(uEye, d, reach, to, part, shift, inside ? 0.0 : open ? 0.0 : -1.0, through);
+      light = mix(starsBehind(light, glow, open) * through + glow, cloud.rgb, cloud.w);
+      glow = scatter(uEye, d, from, reach, part, shift, inside ? 1.0 : -1.0, through);
+      light = light * through + glow;
+    } else {
+      glow = scatter(uEye, d, from, to, uSteps, shift, inside ? 1.0 : open ? 0.0 : -1.0, through);
+      light = starsBehind(light, glow, open) * through + glow;
+    }
+    // At night the air itself still glows a little.
+    if (open) light += NIGHT * (1.0 - through) * (inside ? 1.0 : 0.05);
+  }
+  if (ringFirst) light = mix(light, ring.rgb, ring.w);
   vec3 shown = film(light);
   colour = vec4(shown, dot(shown, vec3(0.3, 0.59, 0.11)));
 }`;

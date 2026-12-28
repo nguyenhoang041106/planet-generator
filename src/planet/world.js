@@ -64,5 +64,12 @@ export class World {
     return draw;
   }
 
+  /** Makes all the ground again, after the graphics card has lost it. */
+  forget() {
+    const settings = this.settings;
+    this.current = this.next = this.later = null;
+    this.start(settings);
+  }
+
   get settings() { return (this.later ?? this.next?.settings ?? this.current?.settings); }
 }

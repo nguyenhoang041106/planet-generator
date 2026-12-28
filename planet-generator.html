@@ -189,13 +189,13 @@ const SLIDER = Object.fromEntries(SLIDERS.map((s) => [s.id, s]));
 // the kind turns up, and every number missing here comes from BASE.
 const BASE = {
   sea: [55, 74], height: [7, 11], size: [45, 80], rough: [40, 65], ridge: [45, 80], warp: [25, 65], terrace: [0, 0],
-  crater: [0, 0], temp: [-6, 8], wet: [-8, 12], lights: [0, 0], air: [90, 115], cloud: [38, 58], ring: [0, 0], tilt: [8, 30],
+  crater: [0, 0], temp: [-6, 8], wet: [-8, 12], lights: [0, 0], air: [90, 115], cloud: [26, 46], ring: [0, 0], tilt: [8, 30],
 };
 const KINDS = [
   { id: 'terra', name: 'Earth-like', share: 36, ranges: { lights: [0, 60] } },
-  { id: 'ocean', name: 'Archipelago', share: 12, ranges: { sea: [86, 95], size: [15, 45], height: [5, 9], temp: [4, 18], wet: [5, 25], cloud: [35, 60] } },
+  { id: 'ocean', name: 'Archipelago', share: 12, ranges: { sea: [86, 95], size: [15, 45], height: [5, 9], temp: [4, 18], wet: [5, 25], cloud: [28, 48] } },
   { id: 'desert', name: 'Desert', share: 14, ranges: { sea: [0, 6], height: [6, 12], terrace: [35, 85], temp: [10, 28], wet: [-40, -22], cloud: [4, 20], air: [60, 100], crater: [0, 25] } },
-  { id: 'ice', name: 'Ice', share: 11, ranges: { sea: [30, 60], temp: [-46, -30], height: [6, 11], cloud: [25, 50], air: [60, 100] } },
+  { id: 'ice', name: 'Ice', share: 11, ranges: { sea: [30, 60], temp: [-46, -30], height: [6, 11], cloud: [20, 40], air: [60, 100] } },
   { id: 'lava', name: 'Lava', share: 9, ranges: { sea: [25, 45], height: [7, 13], ridge: [60, 95], temp: [28, 45], wet: [-45, -30], cloud: [10, 35], air: [70, 130], crater: [0, 30] } },
   { id: 'alien', name: 'Strange', share: 11, ranges: { sea: [35, 70], terrace: [0, 60], warp: [40, 95], height: [6, 13] } },
   { id: 'barren', name: 'Barren moon', share: 7, ranges: { sea: [0, 0], height: [5, 9], crater: [65, 100], ridge: [5, 30], warp: [5, 25], rough: [35, 60], temp: [-20, 0], wet: [-50, -50], cloud: [0, 0], air: [0, 0] } },
@@ -914,8 +914,156 @@ class Orbit {
 return { FIELD, lookFrom, surface, LOWEST, HIGHEST, keepClear, Orbit };
 })();
 
-// src/core/random.js
+// src/planet/flight.js
 const module3 = (() => {
+// Flying over the ground: by hand, or as a tour that finds its own way.
+
+const { surface, keepClear, LOWEST, HIGHEST } = module2;
+const { addScaled, clamp, cross, dot, length, mix, normalize, rotate, scale, smoothstep, tangent } = module1;
+
+/** How far the horizon lies below level, seen from a distance r from the centre. */
+const dip = (r) => Math.acos(clamp(1 / r, 0, 1));
+
+function poseOf(under, r, heading, look, roll = 0) {
+  const pitch = clamp(look - dip(r), -1.55, 1.55), c = Math.cos(pitch), s = Math.sin(pitch);
+  const forward = addScaled(scale(heading, c), under, s);
+  const up = rotate(addScaled(scale(under, c), heading, -s), forward, roll);
+  return { position: scale(under, r), forward, up };
+}
+
+/** The place, direction and height to start flying from. */
+function start(pose, terrain, most) {
+  const r = length(pose.position), under = scale(pose.position, 1 / r);
+  const ground = surface(terrain, under);
+  return { under, heading: tangent(addScaled(pose.forward, pose.up, 0.3), under), r: 1 + ground + clamp(r - 1 - ground, 0.004, most) };
+}
+
+/** Flying by hand. `look` is the angle up from the horizon. */
+class Flight {
+  constructor(pose, terrain, most = 0.05) {
+    Object.assign(this, start(pose, terrain, most));
+    this.look = -0.12;
+    this.gear = 1;
+    this.speed = [0, 0, 0]; // Forward, right and up, in planet radii a second.
+  }
+
+  altitude(terrain) { return this.r - 1 - surface(terrain, this.under); }
+
+  /** Looks round: angles to the right and up. */
+  turn(right, up) {
+    this.heading = tangent(rotate(this.heading, this.under, -right), this.under);
+    this.look = clamp(this.look + up, -1.5, 1.5);
+  }
+
+  shift(factor) { this.gear = clamp(this.gear * factor, 0.1, 10); }
+
+  /** `hold`: { forward, right, up, turn, tip } from -1 to 1, and `fast`. */
+  step(dt, hold, terrain) {
+    const altitude = this.altitude(terrain);
+    // The higher, the faster, so that the ground always seems to pass at the same pace.
+    const full = clamp(0.8 * altitude, 0.0025, 1.5) * this.gear * (hold.fast ? 3.5 : 1);
+    const ease = 1 - Math.exp(-dt * 4);
+    [hold.forward, hold.right, hold.up].forEach((v, i) => { this.speed[i] += ((v ?? 0) * full - this.speed[i]) * ease; });
+    this.turn((hold.turn ?? 0) * dt * 1.1, (hold.tip ?? 0) * dt * 0.8);
+    const [ahead, aside, rise] = this.speed;
+    const over = ahead * Math.cos(this.look), climb = rise + ahead * Math.sin(this.look);
+    this.go(this.heading, over * dt / this.r);
+    this.go(cross(this.heading, this.under), aside * dt / this.r);
+    this.r = clamp(this.r + climb * dt, 0.5, 1 + HIGHEST);
+    // Close to the ground it is pushed up gently, and never let through.
+    const room = 0.0006, now = this.altitude(terrain);
+    if (now < room) this.r += Math.max(LOWEST - now, (room - now) * (1 - Math.exp(-dt * 6)));
+  }
+
+  go(way, angle) {
+    if (angle === 0) return;
+    const axis = cross(this.under, way);
+    this.under = normalize(rotate(this.under, axis, angle));
+    this.heading = tangent(rotate(this.heading, axis, angle), this.under);
+  }
+
+  pose() { return poseOf(this.under, this.r, this.heading, this.look); }
+}
+
+/** A flight that steers itself: along coasts and over mountains, in daylight. */
+class Tour {
+  constructor(pose, terrain, pace = 1) {
+    Object.assign(this, start(pose, terrain, 0.03));
+    this.pace = pace;
+    this.time = 0; this.until = 0;
+    this.bend = 0; this.wish = 0; this.climb = 0;
+  }
+
+  /** How worth seeing the land is that lies this way. */
+  worth(terrain, heading, sun) {
+    const axis = cross(this.under, heading);
+    let sum = 0, last = surface(terrain, this.under);
+    for (let i = 1; i <= 8; i++) {
+      const p = rotate(this.under, axis, i * 0.035), h = surface(terrain, p);
+      sum += Math.min(Math.abs(h - last) * 60, 0.5) + (h > 0 ? 0.12 : 0) + (h > 0 !== last > 0 ? 0.25 : 0);
+      last = h;
+    }
+    const far = rotate(this.under, axis, 0.4);
+    // Not into the night, and not for long over the ice of the poles.
+    return sum + 5 * smoothstep(-0.1, 0.45, dot(far, sun)) - 2.5 * smoothstep(0.55, 0.95, Math.abs(far[1]));
+  }
+
+  step(dt, terrain, sun) {
+    this.time += dt;
+    if (this.time >= this.until) {
+      this.until = this.time + 2.5;
+      let best = -Infinity;
+      for (const angle of [0, -0.25, 0.25, -0.6, 0.6, -1.1, 1.1]) {
+        const value = this.worth(terrain, rotate(this.heading, this.under, -angle), sun) - Math.abs(angle) * 0.35;
+        if (value > best) { best = value; this.wish = angle; }
+      }
+      this.wish = clamp(this.wish * 0.25, -0.16, 0.16);
+    }
+    this.bend += (this.wish - this.bend) * (1 - Math.exp(-dt * 0.7));
+    this.heading = tangent(rotate(this.heading, this.under, -this.bend * dt), this.under);
+    const pace = this.pace * 0.012;
+    const axis = cross(this.under, this.heading);
+    this.under = normalize(rotate(this.under, axis, pace * dt));
+    this.heading = tangent(rotate(this.heading, axis, pace * dt), this.under);
+
+    // Over the highest ground of the next stretch, now lower, now higher.
+    const cruise = mix(0.0028, 0.0075, 0.5 - 0.5 * Math.cos(this.time * 0.09));
+    let most = -Infinity;
+    for (let i = 0; i <= 6; i++) most = Math.max(most, surface(terrain, rotate(this.under, axis, i * pace * 0.8)));
+    const want = 1 + most + cruise, wanted = clamp((want - this.r) * 0.6, -0.01 * this.pace, 0.02 * this.pace);
+    this.climb += (wanted - this.climb) * (1 - Math.exp(-dt * 1.5));
+    this.r += this.climb * dt;
+    const least = 1 + surface(terrain, this.under) + LOWEST * 4;
+    if (this.r < least) { this.r = least; this.climb = Math.max(this.climb, 0); }
+  }
+
+  pose() { return poseOf(this.under, this.r, this.heading, -0.16, -this.bend * 1.6); }
+}
+
+/** Glides from one camera to the next. */
+class Blend {
+  constructor(from, seconds) { this.from = from; this.seconds = seconds; this.time = 0; }
+  get done() { return this.time >= this.seconds; }
+
+  /** The camera on its way to `to`. */
+  step(dt, to, terrain) {
+    this.time = Math.min(this.time + dt, this.seconds);
+    const t = smoothstep(0, 1, this.time / this.seconds);
+    if (t >= 1) return to;
+    const a = length(this.from.position), b = length(to.position);
+    const height = (r) => Math.max(r - 1, 1e-4);
+    const r = 1 + height(a) ** (1 - t) * height(b) ** t;
+    const way = (p, q) => { const v = p.map((x, i) => mix(x, q[i], t)); return length(v) > 0.05 ? normalize(v) : t < 0.5 ? p : q; };
+    const forward = way(this.from.forward, to.forward);
+    const up = tangent(way(this.from.up, to.up), forward);
+    return { position: keepClear(terrain, scale(way(scale(this.from.position, 1 / a), scale(to.position, 1 / b)), r)), forward, up };
+  }
+}
+return { dip, Flight, Tour, Blend };
+})();
+
+// src/core/random.js
+const module4 = (() => {
 // Seeded random numbers. Only integer steps and divisions by a power of two are
 // used, so a seed gives the same numbers in every browser.
 
@@ -945,12 +1093,12 @@ return { hashText, createRandom };
 })();
 
 // src/core/noise.js
-const module4 = (() => {
+const module5 = (() => {
 // Simplex noise in three dimensions, with its slope. The slope comes out of the
 // same sum as the value, so it is exact and costs little. The terrain uses it to
 // keep fine detail off steep ground, which looks like erosion.
 
-const { createRandom } = module3;
+const { createRandom } = module4;
 
 const F = 1 / 3, G = 1 / 6;
 const GRADIENTS = [1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1, 0, 1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, -1, 0, 1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1];
@@ -1016,12 +1164,12 @@ return { Noise };
 })();
 
 // src/planet/settings.js
-const module5 = (() => {
+const module6 = (() => {
 // What makes a planet: a seed, a kind, and a handful of sliders. The seed alone
 // settles every slider. A share code is the seed, followed by the sliders that
 // were moved by hand.
 
-const { hashText, createRandom } = module3;
+const { hashText, createRandom } = module4;
 const { clamp } = module1;
 
 /** The radius of every planet. The program itself counts in planet radii. */
@@ -1051,13 +1199,13 @@ const SLIDER = Object.fromEntries(SLIDERS.map((s) => [s.id, s]));
 // the kind turns up, and every number missing here comes from BASE.
 const BASE = {
   sea: [55, 74], height: [7, 11], size: [45, 80], rough: [40, 65], ridge: [45, 80], warp: [25, 65], terrace: [0, 0],
-  crater: [0, 0], temp: [-6, 8], wet: [-8, 12], lights: [0, 0], air: [90, 115], cloud: [38, 58], ring: [0, 0], tilt: [8, 30],
+  crater: [0, 0], temp: [-6, 8], wet: [-8, 12], lights: [0, 0], air: [90, 115], cloud: [26, 46], ring: [0, 0], tilt: [8, 30],
 };
 const KINDS = [
   { id: 'terra', name: 'Earth-like', share: 36, ranges: { lights: [0, 60] } },
-  { id: 'ocean', name: 'Archipelago', share: 12, ranges: { sea: [86, 95], size: [15, 45], height: [5, 9], temp: [4, 18], wet: [5, 25], cloud: [35, 60] } },
+  { id: 'ocean', name: 'Archipelago', share: 12, ranges: { sea: [86, 95], size: [15, 45], height: [5, 9], temp: [4, 18], wet: [5, 25], cloud: [28, 48] } },
   { id: 'desert', name: 'Desert', share: 14, ranges: { sea: [0, 6], height: [6, 12], terrace: [35, 85], temp: [10, 28], wet: [-40, -22], cloud: [4, 20], air: [60, 100], crater: [0, 25] } },
-  { id: 'ice', name: 'Ice', share: 11, ranges: { sea: [30, 60], temp: [-46, -30], height: [6, 11], cloud: [25, 50], air: [60, 100] } },
+  { id: 'ice', name: 'Ice', share: 11, ranges: { sea: [30, 60], temp: [-46, -30], height: [6, 11], cloud: [20, 40], air: [60, 100] } },
   { id: 'lava', name: 'Lava', share: 9, ranges: { sea: [25, 45], height: [7, 13], ridge: [60, 95], temp: [28, 45], wet: [-45, -30], cloud: [10, 35], air: [70, 130], crater: [0, 30] } },
   { id: 'alien', name: 'Strange', share: 11, ranges: { sea: [35, 70], terrace: [0, 60], warp: [40, 95], height: [6, 13] } },
   { id: 'barren', name: 'Barren moon', share: 7, ranges: { sea: [0, 0], height: [5, 9], crater: [65, 100], ridge: [5, 30], warp: [5, 25], rough: [35, 60], temp: [-20, 0], wet: [-50, -50], cloud: [0, 0], air: [0, 0] } },
@@ -1131,7 +1279,7 @@ return { RADIUS_KM, SLIDERS, SLIDER, KINDS, KIND, cleanSeed, settingsFromSeed, e
 })();
 
 // src/planet/terrain.js
-const module6 = (() => {
+const module7 = (() => {
 // The height of the ground at any point of the planet. Nothing here uses sin, cos,
 // pow or exp, whose last digits differ between browsers, so a seed gives the same
 // planet everywhere.
@@ -1139,10 +1287,10 @@ const module6 = (() => {
 // A point is a direction from the centre, one long. A height is in planet radii,
 // measured from the sea.
 
-const { Noise } = module4;
-const { hashText } = module3;
+const { Noise } = module5;
+const { hashText } = module4;
 const { clamp, mix, smoothstep } = module1;
-const { RADIUS_KM } = module5;
+const { RADIUS_KM } = module6;
 
 /** Finest detail in the ground: waves this many times round one radius. */
 const FINEST = 60000;
@@ -1334,7 +1482,7 @@ return { FINEST, spread, Terrain };
 })();
 
 // src/planet/patch.js
-const module7 = (() => {
+const module8 = (() => {
 // The ground is six square faces, folded round the ball. Each face can be split
 // into four, again and again. A patch is one such square: a grid of points.
 
@@ -1476,12 +1624,12 @@ return { CELLS, SIDE, DEEPEST, STRIDE, FACES, faceToBall, patchKey, cellSize, pa
 })();
 
 // src/planet/ground.js
-const module8 = (() => {
+const module9 = (() => {
 // Chooses which patches to draw. Near the camera the ground is split finely, far
 // away coarsely, so that every triangle covers a few pixels at most. Patches that
 // are still being made are covered by their larger parent.
 
-const { patchKey, patchPlace, cellSize, DEEPEST } = module7;
+const { patchKey, patchPlace, cellSize, DEEPEST } = module8;
 const { dot, length, scale, clamp } = module1;
 
 class Ground {
@@ -1583,7 +1731,7 @@ return { Ground };
 })();
 
 // src/planet/climate.js
-const module9 = (() => {
+const module10 = (() => {
 // Warmth and rain. Warmth falls towards the poles and with height; rain comes in
 // belts, as on Earth: wet round the equator, dry near 30 degrees, wet again
 // further out, dry at the poles. Noise breaks the belts up.
@@ -1591,10 +1739,10 @@ const module9 = (() => {
 // The temperature and rainfall sliders are not in here: they are added when the
 // ground is coloured, so moving them needs no new ground.
 
-const { Noise } = module4;
-const { hashText } = module3;
+const { Noise } = module5;
+const { hashText } = module4;
 const { clamp, mix, smoothstep } = module1;
-const { RADIUS_KM } = module5;
+const { RADIUS_KM } = module6;
 
 /** Warmth from 0 to 1 at sea level, by the sine of the latitude. Also written in shaders.js for the sea. */
 const seaWarmth = (y) => 0.98 - 1.02 * y * y;
@@ -1631,14 +1779,14 @@ return { seaWarmth, COOLING, createClimate, withSliders, celsius };
 })();
 
 // src/planet/world.js
-const module10 = (() => {
+const module11 = (() => {
 // Holds the planet on show. When a slider changes the ground, the new planet is
 // made behind the old one, and takes its place once it covers the view.
 
-const { Terrain } = module6;
-const { Ground } = module8;
-const { createClimate } = module9;
-const { SLIDERS } = module5;
+const { Terrain } = module7;
+const { Ground } = module9;
+const { createClimate } = module10;
+const { SLIDERS } = module6;
 
 const SHAPES = ['seed', ...SLIDERS.filter((s) => s.rebuild).map((s) => s.id)];
 const sameShape = (a, b) => SHAPES.every((id) => a[id] === b[id]);
@@ -1698,19 +1846,26 @@ class World {
     return draw;
   }
 
+  /** Makes all the ground again, after the graphics card has lost it. */
+  forget() {
+    const settings = this.settings;
+    this.current = this.next = this.later = null;
+    this.start(settings);
+  }
+
   get settings() { return (this.later ?? this.next?.settings ?? this.current?.settings); }
 }
 return { World };
 })();
 
 // src/planet/maker.js
-const module11 = (() => {
+const module12 = (() => {
 // Makes patches of ground, in the background where the browser allows it. The
 // same code runs in the background workers and, without them, on the page itself.
 
-const { Terrain } = module6;
-const { buildPatch } = module7;
-const { createClimate } = module9;
+const { Terrain } = module7;
+const { buildPatch } = module8;
+const { createClimate } = module10;
 
 /** What a worker does with each message. `post(message, transfer)` sends the answer. */
 function createWorkerBody(post) {
@@ -1795,8 +1950,153 @@ class Maker {
 return { createWorkerBody, Maker };
 })();
 
+// src/planet/biomes.js
+const module13 = (() => {
+// Which landscape belongs to which warmth and rain. The names and the colours come
+// from the same table, so the page never names a forest where the picture shows sand.
+
+const { clamp } = module1;
+const { RADIUS_KM } = module6;
+
+const linear = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+/** "#rrggbb" to red, green and blue as amounts of light. */
+const colour = (hex) => [1, 3, 5].map((i) => linear(parseInt(hex.slice(i, i + 2), 16) / 255));
+
+// Rows from cold to hot: up to this warmth, then the landscapes from dry to wet,
+// each up to the given rain. The third number is how much grows there.
+const EARTH = [
+  [0.17, [[1, 'Ice sheet', '#eef3f7', 0]]],
+  [0.29, [[0.3, 'Cold desert', '#8f8778', 0.05], [1, 'Tundra', '#7d7a5c', 0.3]]],
+  [0.44, [[0.26, 'Cold steppe', '#978a66', 0.25], [1, 'Conifer forest', '#2f4a33', 0.95]]],
+  [0.68, [[0.2, 'Dry steppe', '#b09a6c', 0.2], [0.45, 'Grassland', '#74863f', 0.55], [0.75, 'Forest', '#35582b', 0.9], [1, 'Rainforest', '#234a28', 1]]],
+  [1.01, [[0.27, 'Desert', '#d3ae76', 0.03], [0.46, 'Savanna', '#a3933f', 0.45], [0.68, 'Dry forest', '#51702c', 0.8], [1, 'Jungle', '#1f4d1d', 1]]],
+];
+const DESERT = [
+  [0.17, [[1, 'Frost field', '#e3dcd4', 0]]],
+  [0.45, [[0.3, 'Gravel plain', '#8a5f45', 0], [1, 'Cold scrub', '#7c7049', 0.3]]],
+  [0.72, [[0.12, 'Red sand', '#b0633a', 0], [0.42, 'Stone desert', '#a8714a', 0], [0.72, 'Thorn scrub', '#8f7a4a', 0.35], [1, 'Oasis belt', '#5f7a35', 0.8]]],
+  [1.01, [[0.14, 'Dune sea', '#d08a4c', 0], [0.44, 'Clay desert', '#b5683c', 0], [0.72, 'Dry bush', '#98803f', 0.4], [1, 'Oasis belt', '#4e7a2e', 0.85]]],
+];
+const ICE = [
+  [0.12, [[0.4, 'Blue ice', '#bcd8ea', 0], [1, 'Ice sheet', '#eef4f8', 0]]],
+  [0.42, [[0.35, 'Wind-packed snow', '#d9e2e8', 0], [1, 'Snow field', '#f0f4f7', 0]]],
+  [0.62, [[0.4, 'Bare rock', '#6f7073', 0], [1, 'Frozen moss', '#7f8a7c', 0.25]]],
+  [1.01, [[0.4, 'Gravel plain', '#85807a', 0], [1, 'Tundra', '#6d7455', 0.4]]],
+];
+const LAVA = [
+  [0.4, [[0.3, 'Ash plain', '#4a4543', 0], [1, 'Pumice field', '#6a625c', 0]]],
+  [0.75, [[0.22, 'Black basalt', '#231f1f', 0], [0.6, 'Cinder field', '#3b2a26', 0], [1, 'Sulphur flats', '#9a8a3c', 0]]],
+  [1.01, [[0.3, 'Scorched rock', '#2c1a17', 0], [0.7, 'Red cinder', '#5a2a1e', 0], [1, 'Sulphur flats', '#ab923a', 0]]],
+];
+const BARREN = [
+  [0.45, [[0.5, 'Grey dust', '#8b8782', 0], [1, 'Pale dust', '#a5a19b', 0]]],
+  [1.01, [[0.3, 'Dark plain', '#635f5c', 0], [0.6, 'Grey dust', '#898580', 0], [1, 'Pale dust', '#a9a49d', 0]]],
+];
+// The strange planets keep Earth's pattern, with plants of another colour.
+const strange = (name, cold, dry, grass, wood, thick, sand) => [
+  [0.17, [[1, 'Ice sheet', '#eef0f7', 0]]],
+  [0.36, [[0.3, 'Cold desert', cold, 0.05], [1, `${name} lichen`, dry, 0.35]]],
+  [0.68, [[0.22, 'Crystal flats', sand, 0], [0.5, `${name} meadow`, grass, 0.6], [1, `${name} forest`, wood, 0.95]]],
+  [1.01, [[0.25, 'Strange desert', sand, 0], [0.5, `${name} meadow`, grass, 0.55], [1, `${name} jungle`, thick, 1]]],
+];
+const STRANGE = [
+  strange('Violet', '#8a7f8c', '#8d6f96', '#8b55a0', '#5b2f78', '#43215e', '#c9a9b8'),
+  strange('Scarlet', '#8f8478', '#a0704f', '#b3512f', '#7d2420', '#601a1c', '#d9c08a'),
+  strange('Turquoise', '#7f8a8a', '#5f8f86', '#3f9a8c', '#1f6a68', '#124f55', '#d6cda8'),
+  strange('Golden', '#8a8272', '#a08a4a', '#c79a2e', '#96691a', '#7a4d12', '#cbb9a6'),
+];
+
+/** The table of a kind. `look` is the number from 0 to 1 that the seed draws for its looks. */
+function biomesOf(kind, look = 0) {
+  if (kind === 'alien') return STRANGE[clamp(Math.floor(look * 4), 0, 3)];
+  return { desert: DESERT, ice: ICE, lava: LAVA, barren: BARREN }[kind] ?? EARTH;
+}
+
+/** The landscape for a warmth and a rain: { name, hex, green }. */
+function biomeAt(table, warmth, rain) {
+  const [, row] = table.find(([to]) => warmth < to) ?? table.at(-1);
+  const [, name, hex, green] = row.find(([to]) => rain < to) ?? row.at(-1);
+  return { name, hex, green };
+}
+
+/**
+ * What one sees at a place: the sea, ice on it, the shore, bare heights or the
+ * landscape from the table. The limits are those of shaders.js, without its noise.
+ */
+function placeName(look, height, warmth, rain) {
+  const km = height * RADIUS_KM;
+  if (look.hasSea && km <= 0) return look.lava ? 'Sea of lava' : warmth < 0.185 ? 'Sea ice' : km > -0.4 ? 'Shallow sea' : 'Open sea';
+  if (look.hasSea && km < 0.03 && warmth > 0.19) return 'Shore';
+  if (!look.lava && km > 5.1 && warmth > 0.19) return 'Bare heights';
+  return biomeAt(look.biomes, warmth, rain).name;
+}
+
+const TABLE_SIZE = 64;
+/**
+ * The table as a picture for the graphics card: warmth to the right, rain upwards,
+ * with soft borders. Red, green and blue are square roots of the light, so that
+ * 256 steps are enough for dark colours; alpha is how much grows.
+ */
+function paintTable(table, size = TABLE_SIZE) {
+  const raw = new Float32Array(size * size * 4);
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+    const { hex, green } = biomeAt(table, (i + 0.5) / size, (j + 0.5) / size);
+    raw.set([...colour(hex), green], (j * size + i) * 4);
+  }
+  const reach = 3, weights = Array.from({ length: 2 * reach + 1 }, (_, i) => Math.exp(-((i - reach) ** 2) / 3.2));
+  const total = weights.reduce((a, b) => a + b);
+  const blur = (from, axis) => {
+    const out = new Float32Array(from.length);
+    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) for (let w = -reach; w <= reach; w++) {
+      const at = axis === 'i' ? j * size + clamp(i + w, 0, size - 1) : clamp(j + w, 0, size - 1) * size + i;
+      for (let e = 0; e < 4; e++) out[(j * size + i) * 4 + e] += from[at * 4 + e] * weights[w + reach] / total;
+    }
+    return out;
+  };
+  const soft = blur(blur(raw, 'i'), 'j');
+  return Uint8Array.from(soft, (v, i) => Math.round(255 * (i % 4 === 3 ? v : Math.sqrt(v))));
+}
+return { colour, biomesOf, biomeAt, placeName, TABLE_SIZE, paintTable };
+})();
+
+// src/planet/sun.js
+const module14 = (() => {
+// Where the sun stands. The planet is kept still and the sky turns round it, which
+// looks the same. The axis runs from pole to pole along y.
+
+const { normalize } = module1;
+
+/**
+ * hour: 0 to 24, the time at the meridian where x = 0 and z > 0.
+ * tilt: how far the axis leans towards the sun, in degrees. The season stands
+ * still: it is always the longest day in the north.
+ */
+function sunAt(hour, tilt) {
+  const turn = (hour - 12) / 24 * 2 * Math.PI, high = tilt * Math.PI / 180;
+  // The sun moves west, that is, towards smaller longitudes.
+  return [-Math.sin(turn) * Math.cos(high), Math.sin(high), Math.cos(turn) * Math.cos(high)];
+}
+
+/** Longitude in degrees, east positive, and latitude. */
+const longitude = ([x, , z]) => Math.atan2(x, z) * 180 / Math.PI;
+const latitude = (p) => Math.asin(Math.max(-1, Math.min(1, normalize(p)[1]))) * 180 / Math.PI;
+
+const wrap = (h) => ((h % 24) + 24) % 24;
+/** The time of day at a place, by its own sun. */
+const localHour = (place, hour) => wrap(hour + longitude(place) / 15);
+/** The setting that makes it `wanted` o'clock at a place. */
+const hourFor = (place, wanted) => wrap(wanted - longitude(place) / 15);
+
+/** How far the stars have turned, as a matrix from planet to sky, column by column. */
+function skyTurn(hour) {
+  const a = hour / 24 * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a);
+  return [c, 0, -s, 0, 1, 0, s, 0, c];
+}
+return { sunAt, longitude, latitude, localHour, hourFor, skyTurn };
+})();
+
 // src/render/gl.js
-const module12 = (() => {
+const module15 = (() => {
 // Thin helpers over WebGL2.
 
 function compile(gl, type, source, name) {
@@ -1868,7 +2168,7 @@ return { createProgram, setUniforms, createTexture };
 })();
 
 // src/render/air.js
-const module13 = (() => {
+const module16 = (() => {
 // The atmosphere: how much light it scatters and takes away. Two kinds of matter
 // count, thin air (Rayleigh) and haze (Mie). Both thin out with height.
 
@@ -1995,11 +2295,11 @@ return { AIR_HEIGHT, AIR_TOP, HAZE_FORWARD, SUNLIGHT, MORE, airOf, chapman, AIR 
 })();
 
 // src/render/noise3d.js
-const module14 = (() => {
+const module17 = (() => {
 // A block of noise that repeats on all sides, for the graphics card. Waves,
 // clouds and the fine grain of the ground are all read from it.
 
-const { createRandom } = module3;
+const { createRandom } = module4;
 
 const NOISE_SIZE = 64;
 /** The block holds this many waves along a side, so it repeats after this distance. */
@@ -2088,13 +2388,137 @@ const noiseOrigin = (eye, frequency) => eye.map((v) => { const p = v * frequency
 return { NOISE_SIZE, NOISE_PERIOD, makeNoiseBlock, halve, createNoiseTexture, NOISE, noiseOrigin };
 })();
 
+// src/render/clouds.js
+const module18 = (() => {
+// One layer of clouds, read from the noise block. Coverage is a share of the sky:
+// the limit between cloud and clear is looked up from measured noise.
+
+const { makeNoiseBlock, noiseOrigin, NOISE_SIZE, NOISE_PERIOD } = module17;
+const { spread } = module7;
+const { clamp, mix } = module1;
+
+/** Height of the layer in planet radii: about seven kilometres. */
+const CLOUD_HEIGHT = 0.0115;
+/** Waves of noise per planet radius, from weather systems down to single clouds, and how much each counts. */
+const CLOUD_WAVES = [2.3, 5.9, 14, 39, 118, 460, 1900];
+const WEIGHT = [0.3, 0.32, 0.27, 0.19, 0.12, 0.07, 0.05];
+/** Clouds build up where it rains: round the equator and at 50 degrees. */
+const beltOf = (y) => { const s = y * y; return 0.1 - 1.3 * s + 2.35 * s * s - 1.1 * s * s * s; };
+
+/** Reads the block between its points, as the graphics card does. */
+function readBlock(block, x, y, z, size = NOISE_SIZE) {
+  const out = [0, 0, 0, 0], u = [x, y, z].map((v) => { const t = v / NOISE_PERIOD * size - 0.5; return [Math.floor(t), t - Math.floor(t)]; });
+  for (let c = 0; c < 8; c++) {
+    let weight = 1, at = 0;
+    for (let k = 0; k < 3; k++) {
+      const up = (c >> k) & 1;
+      weight *= up ? u[k][1] : 1 - u[k][1];
+      at += (((u[k][0] + up) % size + size) % size) * size ** k;
+    }
+    for (let e = 0; e < 4; e++) out[e] += weight * block[at * 4 + e];
+  }
+  return out;
+}
+
+/** The raw cloud number at a direction, as in the shader below. */
+function cloudNumber(block, p, move = 0) {
+  const read = (i, by) => readBlock(block, ...p.map((v, k) => v * CLOUD_WAVES[i] + (by ? by[k] * (1 + 0.5 * i) : 0) + move * i));
+  const bend = read(0).slice(0, 3).map((v) => v * 0.55);
+  let sum = beltOf(p[1]);
+  for (let i = 0; i < CLOUD_WAVES.length; i++) sum += WEIGHT[i] * read(i, i > 0 && bend)[3];
+  return sum;
+}
+
+let levels = null;
+/** The cloud number that is exceeded on the given share of the ball. */
+function cloudLimit(share) {
+  if (!levels) {
+    const block = makeNoiseBlock(), points = spread(2500);
+    levels = Float64Array.from({ length: 2500 }, (_, i) => cloudNumber(block, points.subarray(i * 3, i * 3 + 3), 1.37)).sort();
+  }
+  if (share <= 0) return 9;
+  const at = clamp(1 - share, 0, 1) * (levels.length - 1), i = Math.floor(at);
+  return mix(levels[i], levels[Math.min(i + 1, levels.length - 1)], at - i) - (share >= 1 ? 0.3 : 0);
+}
+
+/** The eye in the noise block for each size of wave. The clouds drift and slowly change shape. */
+const cloudOrigins = (eye, time) => CLOUD_WAVES.flatMap((f, i) => {
+  const drift = time * (0.0016 + 0.0011 * i);
+  return noiseOrigin(eye, f).map((v, k) => (v + drift * [1, 0.35, 0.6][k] + 1.37 * i) % NOISE_PERIOD);
+});
+
+const CLOUDS = `
+const float CLOUD_HEIGHT = ${CLOUD_HEIGHT};
+const float CLOUD_WAVES[7] = float[7](${CLOUD_WAVES.map((f) => f.toFixed(1)).join(', ')});
+const float CLOUD_WEIGHT[7] = float[7](${WEIGHT.map((f) => f.toFixed(2)).join(', ')});
+uniform vec3 uCloud[7];
+uniform float uCloudLimit;
+// Thickness of the clouds from 0 to 1. away is the place seen from the eye, and up its direction from the centre.
+float cloudAt(vec3 away, vec3 up, int waves, float lod, out vec3 slope) {
+  slope = vec3(0.0);
+  if (uCloudLimit > 5.0) return 0.0;
+  vec4 first = noiseAt(uCloud[0] + away * CLOUD_WAVES[0]);
+  vec3 bend = first.xyz * 0.55;
+  float s = up.y * up.y;
+  float sum = 0.1 - 1.3 * s + 2.35 * s * s - 1.1 * s * s * s + CLOUD_WEIGHT[0] * first.w;
+  for (int i = 1; i < waves; i++) {
+    vec3 q = uCloud[i] + away * CLOUD_WAVES[i] + bend * (1.0 + 0.5 * float(i));
+    vec4 n = lod < 0.0 ? noiseAt(q) : noiseAt(q, lod);
+    sum += CLOUD_WEIGHT[i] * n.w;
+    slope += (0.1 + CLOUD_WEIGHT[i]) * n.xyz;
+  }
+  float t = clamp((sum - uCloudLimit + 0.05) / 0.8, 0.0, 1.0);
+  return t * (2.0 - t);
+}
+float cloudAt(vec3 away, vec3 up, int waves, float lod) { vec3 slope; return cloudAt(away, up, waves, lod, slope); }
+// How much sunlight the clouds let through to a place below them.
+float underClouds(vec3 away, vec3 p) {
+  float r = length(p), c = dot(p, uSun) / r;
+  if (uCloudLimit > 5.0 || r > 1.0 + CLOUD_HEIGHT || c < -0.05) return 1.0;
+  float b = r * c, far = -b + sqrt(max(b * b - r * r + (1.0 + CLOUD_HEIGHT) * (1.0 + CLOUD_HEIGHT), 0.0));
+  vec3 on = uSun * min(far, 0.12);
+  return 1.0 - 0.8 * smoothstep(0.0, 0.7, cloudAt(away + on, normalize(p + on), 5, -1.0));
+}
+`;
+return { CLOUD_HEIGHT, CLOUD_WAVES, readBlock, cloudNumber, cloudLimit, cloudOrigins, CLOUDS };
+})();
+
+// src/render/rings.js
+const module19 = (() => {
+// Rings: a flat, thin disc of ice and dust above the equator.
+
+const RING_FROM = 1.42, RING_TO = 2.35;
+
+const RINGS = `
+uniform float uRing;       // How dense the ring is; 0 for none.
+uniform vec3 uRingColour;
+uniform float uRingSeed;
+float ringAt(float r) {
+  if (uRing <= 0.0 || r < ${RING_FROM} || r > ${RING_TO}) return 0.0;
+  float a = noiseAt(vec3(r * 7.0, uRingSeed, 0.3), 0.0).w, b = noiseAt(vec3(r * 31.0, uRingSeed + 2.0, 0.7), 0.0).w, c = noiseAt(vec3(r * 120.0, uRingSeed + 4.0, 0.1)).w;
+  float edge = smoothstep(${RING_FROM}, ${RING_FROM + 0.05}, r) * smoothstep(${RING_TO}, ${RING_TO - 0.03}, r);
+  return edge * clamp((0.62 + 0.8 * a + 0.5 * b + 0.3 * c) * uRing, 0.0, 0.96);
+}
+// The shadow that the ring throws on a place.
+float underRing(vec3 p) {
+  if (uRing <= 0.0 || abs(uSun.y) < 1e-4) return 1.0;
+  float s = -p.y / uSun.y;
+  if (s <= 0.0) return 1.0;
+  return 1.0 - 0.85 * ringAt(length(p + uSun * s));
+}
+`;
+return { RING_FROM, RINGS };
+})();
+
 // src/render/shaders.js
-const module15 = (() => {
+const module20 = (() => {
 // The programs that run on the graphics card. A picture is made in three steps:
 // the ground with its own light, then sea and air over it, then smooth edges.
 
-const { AIR } = module13;
-const { NOISE } = module14;
+const { AIR } = module16;
+const { NOISE } = module17;
+const { CLOUDS } = module18;
+const { RINGS } = module19;
 
 // How many waves of noise fit on one planet radius: water, the edge of the ice, lava.
 const WAVES = [900, 5200, 21000];
@@ -2134,6 +2558,8 @@ uniform vec2 uShift;          // The temperature and rainfall sliders.
 uniform float uLights, uLava, uSea, uTime, uAirless;
 ${AIR}
 ${NOISE}
+${CLOUDS}
+${RINGS}
 out vec4 colour;
 
 const float FREQUENCY[5] = float[5](${GRAIN.map((f) => f.toFixed(1)).join(', ')});
@@ -2176,7 +2602,7 @@ void main() {
   vec3 n = normalize(up * dot(flat_, up) + lean - rough * (0.4 + 1.2 * bare) * (1.0 - 0.6 * snow));
   float high = dot(up, uSun);
   // A hillside facing the sun is still dark once the sun has set for the place itself.
-  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0) * smoothstep(-0.06, 0.03, high);
+  vec3 sun = sunThrough(p) * max(dot(n, uSun), 0.0) * smoothstep(-0.06, 0.03, high) * underClouds(vPlace, p) * underRing(p);
   float day = dayAt(p);
   vec3 sky = skyAbove(day) * (0.65 + 0.35 * dot(n, up));
   vec3 night = vec3(0.0022, 0.0028, 0.0042);
@@ -2220,8 +2646,14 @@ uniform vec2 uShift;
 uniform float uLava;
 uniform float uTime, uExposure;
 uniform int uSteps;
+uniform vec3 uCloudColour;
+uniform vec3 uPole;     // The pole of the Milky Way, in the sky.
+uniform float uStars;    // 0 leaves the Milky Way out.
+uniform mat3 mSky;
 ${AIR}
 ${NOISE}
+${CLOUDS}
+${RINGS}
 out vec4 colour;
 
 const vec3 WAVES = vec3(${WAVES.map((f) => f.toFixed(1)).join(', ')});
@@ -2231,6 +2663,8 @@ vec3 film(vec3 x) { // Bright light turns white softly, as on film.
   return pow(clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0), vec3(1.0 / 2.2));
 }
 float dots(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+const vec3 NIGHT = vec3(0.0016, 0.0024, 0.0036); // What the air glows with by itself.
 
 vec3 skyLight(vec3 o, vec3 d) {
   vec2 air = ball(o, d, AIR_TOP);
@@ -2254,11 +2688,11 @@ vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
   if (dot(n, d) > -0.02) n = normalize(n - d * (dot(n, d) + 0.02));
   float facing = clamp(-dot(n, d), 0.0, 1.0);
   float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-  vec3 sun = sunThrough(p) * SUNLIGHT;
+  vec3 sun = sunThrough(p) * SUNLIGHT * underClouds(d * far, p) * underRing(p);
   float high = dot(p, uSun);
 
   vec3 clear = exp(-uTake * depth * 1.6);
-  vec3 body = floorLight * clear + uDeep * (1.0 - clear) * (sun * max(high, 0.0) + 0.12 * smoothstep(-0.12, 0.3, high));
+  vec3 body = floorLight * clear + uDeep * (1.0 - clear) * (sun * max(high, 0.0) + 0.12 * smoothstep(-0.12, 0.3, high) + NIGHT * 1.5);
 
   // The sun in the water: many small mirrors, spread by the waves.
   float a = 0.0035 + rough * 2.0;
@@ -2267,7 +2701,7 @@ vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
   float spot = min(a / (PI * k * k), 60.0) * (0.02 + 0.98 * pow(1.0 - max(dot(h, uSun), 0.0), 5.0)) * 0.25 / max(facing, 0.15);
   vec3 r = reflect(d, n);
   r = normalize(r + p * max(0.0, 0.02 - dot(r, p)));
-  return mix(body, skyLight(p * 1.0002, r), mirror) + sun * spot * smoothstep(-0.02, 0.06, high);
+  return mix(body, skyLight(p * 1.0002, r) + NIGHT, mirror) + sun * spot * smoothstep(-0.02, 0.06, high);
 }
 
 const float ICE = ${ICE.toFixed(1)};
@@ -2297,8 +2731,47 @@ vec4 seaIce(vec3 d, float far) {
   if (cover <= 0.0) return vec4(0.0);
   float leads = smoothstep(0.02, 0.09, abs(noiseAt(uCrust[1] + d * far * CRUST.y).w + 0.3 * noiseAt(uCrust[2] + d * far * CRUST.z).w));
   float high = dot(p, uSun);
-  vec3 white = vec3(0.72, 0.8, 0.86) * (sunThrough(p) * SUNLIGHT / PI * max(high, 0.0) + skyAbove(dayAt(p)) + 0.003);
+  vec3 white = vec3(0.72, 0.8, 0.86) * (sunThrough(p) * underClouds(d * far, p) * underRing(p) * SUNLIGHT / PI * max(high, 0.0) + skyAbove(dayAt(p)) + 0.003);
   return vec4(white, cover * mix(0.55, 1.0, leads));
+}
+
+// A faint band of countless stars, with dark lanes of dust.
+vec3 milkyWay(vec3 d) {
+  vec3 s = mSky * d;
+  float off = dot(s, uPole) + 0.05 * noiseAt(s * 1.1, 0.0).w;
+  if (abs(off) > 0.5) return vec3(0.0);
+  float near = exp(-off * off * 90.0), band = 0.45 * exp(-off * off * 22.0) + 0.55 * near;
+  float a = noiseAt(s * 2.3, 0.0).w * 0.4 + noiseAt(s * 7.7 + 3.0, 0.0).w * 0.3 + noiseAt(s * 19.0, 0.0).w * 0.22 + noiseAt(s * 47.0).w * 0.16 + noiseAt(s * 110.0).w * 0.1;
+  float dust = noiseAt(s * 3.1 + 5.0, 0.0).w * 0.5 + noiseAt(s * 9.0 + 1.0, 0.0).w * 0.35 + noiseAt(s * 27.0 + 2.0, 0.0).w * 0.25 + noiseAt(s * 71.0).w * 0.14;
+  dust = smoothstep(0.0, 0.3, dust + 0.28 * exp(-off * off * 700.0) - 0.16);
+  float light = band * max(0.62 + 0.9 * a, 0.0) * (1.0 - 0.8 * dust * near);
+  return mix(vec3(0.6, 0.74, 1.0), vec3(1.0, 0.86, 0.72), clamp(near * 0.8 + dust * 0.3, 0.0, 1.0)) * light * 0.03;
+}
+// A bright sky drowns the stars.
+vec3 starsBehind(vec3 light, vec3 glow, bool open) {
+  return open ? light * exp(-70.0 * dot(glow, vec3(0.3, 0.5, 0.2))) : light;
+}
+
+// The clouds on the ray, and how much they hide in w.
+vec4 clouds(vec3 d, float far, bool above) {
+  vec3 away = d * far, p = uEye + away, up = normalize(p);
+  vec3 slope;
+  float thick = cloudAt(away, up, 7, -1.0, slope);
+  if (thick <= 0.0) return vec4(0.0);
+  float high = dot(up, uSun);
+  // Clouds towards the sun throw shade on those behind them.
+  vec3 aside = uSun - up * high;
+  float shade = cloudAt(away + aside * 0.012, normalize(p + aside * 0.012), 5, -1.0) * 0.6 + cloudAt(away + aside * 0.035, normalize(p + aside * 0.035), 4, -1.0) * 0.4;
+  float relief = clamp(1.0 - 0.9 * dot(slope, aside), 0.3, 1.6);
+  float lit = exp(-1.1 * shade) * mix(0.8, 1.0, thick) * relief;
+  float ahead = max(dot(d, uSun), 0.0);
+  vec3 sun = sunThrough(p) * SUNLIGHT / PI * underRing(p) * smoothstep(-0.12, 0.12, high);
+  vec3 c = above ? uCloudColour * (sun * (0.35 + 0.65 * max(high, 0.0)) * (0.3 + 1.0 * lit) + skyAbove(dayAt(p)) * 0.9 + 0.002)
+    : uCloudColour * (sun * (0.1 + 0.55 * exp(-2.4 * thick)) + skyAbove(dayAt(p)) * mix(0.9, 0.5, thick) + 0.002);
+  c += uCloudColour * sun * pow(ahead, 12.0) * exp(-3.0 * thick) * 1.4;
+  // A slanting ray goes through more of it. Close to the eye the layer fades, so that one can fly through.
+  float slant = 1.0 / max(abs(dot(d, up)), 0.5);
+  return vec4(c, (1.0 - exp(-3.6 * thick * slant)) * smoothstep(0.0, 0.006, far));
 }
 
 void main() {
@@ -2323,19 +2796,65 @@ void main() {
   }
   bool open = far > 1e8;
   vec2 air = ball(uEye, d, AIR_TOP);
-  if (air.y > 0.0) {
-    float from = max(air.x, 0.0), to = min(air.y, far);
-    bool inside = air.x < 0.0;
-    vec3 through, glow = scatter(uEye, d, from, to, uSteps, dots(gl_FragCoord.xy) * 0.6 + 0.2, inside ? 1.0 : open ? 0.0 : -1.0, through);
-    light = light * through + glow;
+  bool inside = air.x < 0.0 && air.y > 0.0, crosses = air.y > 0.0;
+  if (open && uStars > 0.0) light += milkyWay(d);
+
+  // The ring lies outside the air, so it is either behind all of it or in front.
+  vec4 ring = vec4(0.0);
+  bool ringFirst = false;
+  if (uRing > 0.0 && abs(d.y) > 1e-5) {
+    float t = -uEye.y / d.y;
+    if (t > 0.0 && t < far) {
+      vec3 p = uEye + d * t;
+      ring.w = ringAt(length(p));
+      if (ring.w > 0.0) {
+        vec2 dark = ball(p, uSun, 1.0);
+        float lit = dark.y > 0.0 ? 0.0 : 1.0;
+        // Seen from the side that is not lit, only what shines through.
+        float same = step(0.0, uEye.y * uSun.y), glance = pow(max(dot(d, uSun), 0.0), 8.0);
+        ring.rgb = uRingColour * (0.7 + 0.5 * ring.w) * SUNLIGHT / PI * lit * (0.25 + 0.75 * abs(uSun.y)) * (mix(0.35 * (1.0 - 0.6 * ring.w), 1.0, same) + 0.8 * glance) + 0.002;
+        ringFirst = !crosses || t < air.x;
+      }
+    }
   }
   if (open) {
     // The sun itself, and the glare round it.
     float c = dot(d, uSun);
-    vec3 through = air.y > 0.0 ? sunThrough(uEye) : vec3(1.0);
-    if (air.x > 0.0 && air.y > 0.0) through = sunThrough(uEye + d * air.x);
-    light += through * (smoothstep(0.99988, 0.99993, c) * 60.0 + 0.6 * pow(max(c, 0.0), 1800.0) + 0.05 * pow(max(c, 0.0), 90.0));
+    vec3 glare = vec3(smoothstep(0.99988, 0.99993, c) * 60.0 + 0.6 * pow(max(c, 0.0), 1800.0) + 0.05 * pow(max(c, 0.0), 90.0));
+    light += glare * (inside ? sunThrough(uEye) : vec3(1.0));
   }
+  if (!ringFirst) light = mix(light, ring.rgb, ring.w);
+
+  if (crosses) {
+    float from = max(air.x, 0.0), to = min(air.y, far);
+    float shift = dots(gl_FragCoord.xy) * 0.6 + 0.2;
+    // Where the ray passes the layer of clouds: from above on its way in, from below on its way out.
+    vec4 cloud = vec4(0.0);
+    float reach = -1.0;
+    if (uCloudLimit < 5.0) {
+      vec2 layer = ball(uEye, d, 1.0 + CLOUD_HEIGHT);
+      reach = layer.y < 0.0 ? -1.0 : layer.x > 0.0 ? layer.x : layer.y;
+      if (reach > 0.0 && reach < to) {
+        cloud = clouds(d, reach, layer.x > 0.0);
+        if (layer.x > 0.0) cloud.w *= smoothstep(0.0, 0.16, layer.y - layer.x); // Thin where the ray only grazes the layer.
+        if (!open) cloud.w *= smoothstep(0.0, 0.0015, far - reach); // No hard edge where a mountain stands in the layer.
+      }
+    }
+    vec3 through, glow;
+    if (cloud.w > 0.001) {
+      int part = max(uSteps / 2, 5);
+      glow = scatter(uEye, d, reach, to, part, shift, inside ? 0.0 : open ? 0.0 : -1.0, through);
+      light = mix(starsBehind(light, glow, open) * through + glow, cloud.rgb, cloud.w);
+      glow = scatter(uEye, d, from, reach, part, shift, inside ? 1.0 : -1.0, through);
+      light = light * through + glow;
+    } else {
+      glow = scatter(uEye, d, from, to, uSteps, shift, inside ? 1.0 : open ? 0.0 : -1.0, through);
+      light = starsBehind(light, glow, open) * through + glow;
+    }
+    // At night the air itself still glows a little.
+    if (open) light += NIGHT * (1.0 - through) * (inside ? 1.0 : 0.05);
+  }
+  if (ringFirst) light = mix(light, ring.rgb, ring.w);
   vec3 shown = film(light);
   colour = vec4(shown, dot(shown, vec3(0.3, 0.59, 0.11)));
 }`;
@@ -2369,127 +2888,83 @@ void main() {
 return { WAVES, ICE, CRUST, GROUND_VERTEX, GRAIN, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT };
 })();
 
-// src/planet/biomes.js
-const module16 = (() => {
-// Which landscape belongs to which warmth and rain. The names and the colours come
-// from the same table, so the page never names a forest where the picture shows sand.
+// src/render/stars.js
+const module21 = (() => {
+// The stars: points at fixed places in the sky, the same for every visit to a planet.
 
-const { clamp } = module1;
-const { RADIUS_KM } = module5;
+const { createRandom, hashText } = module4;
+const { normalize, addScaled, scale, cross, tangent } = module1;
 
-const linear = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-/** "#rrggbb" to red, green and blue as amounts of light. */
-const colour = (hex) => [1, 3, 5].map((i) => linear(parseInt(hex.slice(i, i + 2), 16) / 255));
+const STARS = 9000;
 
-// Rows from cold to hot: up to this warmth, then the landscapes from dry to wet,
-// each up to the given rain. The third number is how much grows there.
-const EARTH = [
-  [0.17, [[1, 'Ice sheet', '#eef3f7', 0]]],
-  [0.29, [[0.3, 'Cold desert', '#8f8778', 0.05], [1, 'Tundra', '#7d7a5c', 0.3]]],
-  [0.44, [[0.26, 'Cold steppe', '#978a66', 0.25], [1, 'Conifer forest', '#2f4a33', 0.95]]],
-  [0.68, [[0.2, 'Dry steppe', '#b09a6c', 0.2], [0.45, 'Grassland', '#74863f', 0.55], [0.75, 'Forest', '#35582b', 0.9], [1, 'Rainforest', '#234a28', 1]]],
-  [1.01, [[0.27, 'Desert', '#d3ae76', 0.03], [0.46, 'Savanna', '#a3933f', 0.45], [0.68, 'Dry forest', '#51702c', 0.8], [1, 'Jungle', '#1f4d1d', 1]]],
-];
-const DESERT = [
-  [0.17, [[1, 'Frost field', '#e3dcd4', 0]]],
-  [0.45, [[0.3, 'Gravel plain', '#8a5f45', 0], [1, 'Cold scrub', '#7c7049', 0.3]]],
-  [0.72, [[0.12, 'Red sand', '#b0633a', 0], [0.42, 'Stone desert', '#a8714a', 0], [0.72, 'Thorn scrub', '#8f7a4a', 0.35], [1, 'Oasis belt', '#5f7a35', 0.8]]],
-  [1.01, [[0.14, 'Dune sea', '#d08a4c', 0], [0.44, 'Clay desert', '#b5683c', 0], [0.72, 'Dry bush', '#98803f', 0.4], [1, 'Oasis belt', '#4e7a2e', 0.85]]],
-];
-const ICE = [
-  [0.12, [[0.4, 'Blue ice', '#bcd8ea', 0], [1, 'Ice sheet', '#eef4f8', 0]]],
-  [0.42, [[0.35, 'Wind-packed snow', '#d9e2e8', 0], [1, 'Snow field', '#f0f4f7', 0]]],
-  [0.62, [[0.4, 'Bare rock', '#6f7073', 0], [1, 'Frozen moss', '#7f8a7c', 0.25]]],
-  [1.01, [[0.4, 'Gravel plain', '#85807a', 0], [1, 'Tundra', '#6d7455', 0.4]]],
-];
-const LAVA = [
-  [0.4, [[0.3, 'Ash plain', '#4a4543', 0], [1, 'Pumice field', '#6a625c', 0]]],
-  [0.75, [[0.22, 'Black basalt', '#231f1f', 0], [0.6, 'Cinder field', '#3b2a26', 0], [1, 'Sulphur flats', '#9a8a3c', 0]]],
-  [1.01, [[0.3, 'Scorched rock', '#2c1a17', 0], [0.7, 'Red cinder', '#5a2a1e', 0], [1, 'Sulphur flats', '#ab923a', 0]]],
-];
-const BARREN = [
-  [0.45, [[0.5, 'Grey dust', '#8b8782', 0], [1, 'Pale dust', '#a5a19b', 0]]],
-  [1.01, [[0.3, 'Dark plain', '#635f5c', 0], [0.6, 'Grey dust', '#898580', 0], [1, 'Pale dust', '#a9a49d', 0]]],
-];
-// The strange planets keep Earth's pattern, with plants of another colour.
-const strange = (name, cold, dry, grass, wood, thick, sand) => [
-  [0.17, [[1, 'Ice sheet', '#eef0f7', 0]]],
-  [0.36, [[0.3, 'Cold desert', cold, 0.05], [1, `${name} lichen`, dry, 0.35]]],
-  [0.68, [[0.22, 'Crystal flats', sand, 0], [0.5, `${name} meadow`, grass, 0.6], [1, `${name} forest`, wood, 0.95]]],
-  [1.01, [[0.25, 'Strange desert', sand, 0], [0.5, `${name} meadow`, grass, 0.55], [1, `${name} jungle`, thick, 1]]],
-];
-const STRANGE = [
-  strange('Violet', '#8a7f8c', '#8d6f96', '#8b55a0', '#5b2f78', '#43215e', '#c9a9b8'),
-  strange('Scarlet', '#8f8478', '#a0704f', '#b3512f', '#7d2420', '#601a1c', '#d9c08a'),
-  strange('Turquoise', '#7f8a8a', '#5f8f86', '#3f9a8c', '#1f6a68', '#124f55', '#d6cda8'),
-  strange('Golden', '#8a8272', '#a08a4a', '#c79a2e', '#96691a', '#7a4d12', '#cbb9a6'),
-];
+const COLOURS = [[1, 0.72, 0.5], [1, 0.86, 0.7], [1, 1, 0.96], [0.82, 0.9, 1], [0.66, 0.78, 1]];
 
-/** The table of a kind. `look` is the number from 0 to 1 that the seed draws for its looks. */
-function biomesOf(kind, look = 0) {
-  if (kind === 'alien') return STRANGE[clamp(Math.floor(look * 4), 0, 3)];
-  return { desert: DESERT, ice: ICE, lava: LAVA, barren: BARREN }[kind] ?? EARTH;
-}
-
-/** The landscape for a warmth and a rain: { name, hex, green }. */
-function biomeAt(table, warmth, rain) {
-  const [, row] = table.find(([to]) => warmth < to) ?? table.at(-1);
-  const [, name, hex, green] = row.find(([to]) => rain < to) ?? row.at(-1);
-  return { name, hex, green };
-}
-
-/**
- * What one sees at a place: the sea, ice on it, the shore, bare heights or the
- * landscape from the table. The limits are those of shaders.js, without its noise.
- */
-function placeName(look, height, warmth, rain) {
-  const km = height * RADIUS_KM;
-  if (look.hasSea && km <= 0) return look.lava ? 'Sea of lava' : warmth < 0.185 ? 'Sea ice' : km > -0.4 ? 'Shallow sea' : 'Open sea';
-  if (look.hasSea && km < 0.03 && warmth > 0.19) return 'Shore';
-  if (!look.lava && km > 5.1 && warmth > 0.19) return 'Bare heights';
-  return biomeAt(look.biomes, warmth, rain).name;
-}
-
-const TABLE_SIZE = 64;
-/**
- * The table as a picture for the graphics card: warmth to the right, rain upwards,
- * with soft borders. Red, green and blue are square roots of the light, so that
- * 256 steps are enough for dark colours; alpha is how much grows.
- */
-function paintTable(table, size = TABLE_SIZE) {
-  const raw = new Float32Array(size * size * 4);
-  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
-    const { hex, green } = biomeAt(table, (i + 0.5) / size, (j + 0.5) / size);
-    raw.set([...colour(hex), green], (j * size + i) * 4);
-  }
-  const reach = 3, weights = Array.from({ length: 2 * reach + 1 }, (_, i) => Math.exp(-((i - reach) ** 2) / 3.2));
-  const total = weights.reduce((a, b) => a + b);
-  const blur = (from, axis) => {
-    const out = new Float32Array(from.length);
-    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) for (let w = -reach; w <= reach; w++) {
-      const at = axis === 'i' ? j * size + clamp(i + w, 0, size - 1) : clamp(j + w, 0, size - 1) * size + i;
-      for (let e = 0; e < 4; e++) out[(j * size + i) * 4 + e] += from[at * 4 + e] * weights[w + reach] / total;
+/** Seven numbers for each star: direction, brightness, colour. Also the pole of the Milky Way. */
+function makeStars(seed) {
+  const random = createRandom(hashText(`${seed}/stars`));
+  const even = () => { const z = random() * 2 - 1, a = random() * 2 * Math.PI, r = Math.sqrt(1 - z * z); return [r * Math.cos(a), r * Math.sin(a), z]; };
+  const pole = even(), side = tangent([0.3, 0.9, 0.1], pole), other = cross(pole, side);
+  const list = new Float32Array(STARS * 7);
+  for (let i = 0; i < STARS; i++) {
+    let d = even();
+    if (random() < 0.45) { // Nearly half of them lie along the band.
+      const a = random() * 2 * Math.PI, off = (random() + random() + random() - 1.5) * 0.35;
+      d = normalize(addScaled(addScaled(scale(side, Math.cos(a)), other, Math.sin(a)), pole, off));
     }
-    return out;
-  };
-  const soft = blur(blur(raw, 'i'), 'j');
-  return Uint8Array.from(soft, (v, i) => Math.round(255 * (i % 4 === 3 ? v : Math.sqrt(v))));
+    // Ten times fainter means about six times as many.
+    const bright = Math.min(9, 0.07 * (random() + 0.0003) ** -0.75);
+    const tint = COLOURS[Math.floor(random() * COLOURS.length)];
+    list.set([...d, bright, ...tint], i * 7);
+  }
+  return { list, pole };
 }
-return { colour, biomesOf, biomeAt, placeName, TABLE_SIZE, paintTable };
+
+const STAR_VERTEX = `
+in vec3 aWay; in float aBright; in vec3 aTint;
+uniform mat3 mSky; // From the planet to the sky.
+uniform vec3 uRight, uUp, uForward;
+uniform vec4 uLens;
+uniform float uDot;
+out vec3 vLight;
+void main() {
+  vec3 d = aWay * mSky; // The other way round: from the sky to the planet.
+  float z = dot(d, uForward), size = uDot * (1.6 + 1.1 * min(sqrt(aBright), 2.0));
+  gl_Position = vec4(dot(d, uRight) / uLens.x, dot(d, uUp) / uLens.y, z, z);
+  gl_PointSize = size;
+  vLight = aTint * aBright * 5.0 / size;
+}`;
+
+const STAR_FRAGMENT = `
+in vec3 vLight;
+out vec4 colour;
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  colour = vec4(vLight * exp(-3.5 * dot(p, p)), 0.0);
+}`;
+return { STARS, makeStars, STAR_VERTEX, STAR_FRAGMENT };
 })();
 
 // src/render/renderer.js
-const module17 = (() => {
+const module22 = (() => {
 // Draws the planet with WebGL2.
 
-const { createProgram, setUniforms, createTexture } = module12;
-const { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT, GRAIN, WAVES, ICE, CRUST } = module15;
-const { createNoiseTexture, noiseOrigin } = module14;
-const { paintTable, TABLE_SIZE } = module16;
-const { patchTriangles, STRIDE } = module7;
+const { createProgram, setUniforms, createTexture } = module15;
+const { GROUND_VERTEX, GROUND_FRAGMENT, WHOLE_VERTEX, SKY_FRAGMENT, EDGE_FRAGMENT, GRAIN, WAVES, ICE, CRUST } = module20;
+const { createNoiseTexture, noiseOrigin } = module17;
+const { cloudLimit, cloudOrigins } = module18;
+const { makeStars, STARS, STAR_VERTEX, STAR_FRAGMENT } = module21;
+const { paintTable, TABLE_SIZE } = module13;
+const { patchTriangles, STRIDE } = module8;
 const { sub, mix, smoothstep } = module1;
 
 const POINT = ['aPlace', 'aHeight', 'aSlope', 'aClimate'];
+
+/** Eyes and cameras open up in the dark: near the ground at night everything is shown brighter. */
+function brightness(look, sun) {
+  const high = look.distance - 1, noon = look.position[0] * sun[0] + look.position[1] * sun[1] + look.position[2] * sun[2];
+  const night = smoothstep(0.02, -0.25, noon / look.distance) * smoothstep(0.6, 0.05, high);
+  return mix(1.35, 1, smoothstep(0.05, 1, high)) * (1 + 5 * night);
+}
 
 class Renderer {
   constructor(gl) {
@@ -2498,6 +2973,7 @@ class Renderer {
     this.ground = createProgram(gl, 'ground', GROUND_VERTEX, GROUND_FRAGMENT, POINT);
     this.sky = createProgram(gl, 'sky', WHOLE_VERTEX, SKY_FRAGMENT);
     this.edge = createProgram(gl, 'edge', WHOLE_VERTEX, EDGE_FRAGMENT);
+    this.star = createProgram(gl, 'stars', STAR_VERTEX, STAR_FRAGMENT, ['aWay', 'aBright', 'aTint']);
     this.noise = createNoiseTexture(gl);
     this.empty = gl.createVertexArray();
     const list = patchTriangles();
@@ -2544,6 +3020,25 @@ class Renderer {
     return this.colours;
   }
 
+  /** The stars of a seed. */
+  stars(seed) {
+    if (this.starSeed === seed) return;
+    const { gl } = this, { list, pole } = makeStars(seed);
+    this.starSeed = seed; this.pole = pole;
+    if (!this.starArray) {
+      this.starArray = gl.createVertexArray();
+      this.starPoints = gl.createBuffer();
+    }
+    gl.bindVertexArray(this.starArray);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.starPoints);
+    gl.bufferData(gl.ARRAY_BUFFER, list, gl.STATIC_DRAW);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 28, 12);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 28, 16);
+    for (let i = 0; i < 3; i++) gl.enableVertexAttribArray(i);
+    gl.bindVertexArray(null);
+  }
+
   /** Makes the pictures that the steps in between are drawn to. */
   resize(width, height) {
     const { gl } = this;
@@ -2568,14 +3063,16 @@ class Renderer {
    * One picture. planet: what the look of this planet needs, see palette.js.
    * width and height are those of the picture inside; outWidth and outHeight those of the canvas.
    */
-  draw({ look, patches, sun, planet, time = 0, steps = 16, width, height, outWidth = width, outHeight = height }) {
+  draw({ look, patches, sun, planet, time = 0, steps = 16, skyTurn = [1, 0, 0, 0, 1, 0, 0, 0, 1], dot = 1, stars = 1, width, height, outWidth = width, outHeight = height }) {
     const { gl } = this;
     if (this.width !== width || this.height !== height) this.resize(width, height);
     const eye = look.position, { air } = planet;
     const lens = { uEye: eye, uRight: look.right, uUp: look.up, uForward: look.forward, uLens: [look.wide, look.tall, look.near, look.far] };
     const sky = { uSun: sun, uScatterAir: air.scatterAir, uLoseAir: air.loseAir, uScatterHaze: air.scatterHaze, uLoseHaze: air.loseHaze };
 
-    const same = { uSea: planet.hasSea ? 1 : 0, uLava: planet.lava, uShift: planet.shift, uTime: time };
+    const same = { uSea: planet.hasSea ? 1 : 0, uLava: planet.lava, uShift: planet.shift, uTime: time,
+      uCloud: cloudOrigins(eye, time), uCloudLimit: cloudLimit(planet.cloud), uRing: planet.ring, uRingColour: planet.ringColour, uRingSeed: planet.ringSeed,
+    };
     this.biomes(planet.biomes);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneTarget);
@@ -2595,6 +3092,16 @@ class Renderer {
       gl.bindVertexArray(patch.array);
       gl.drawElements(gl.TRIANGLES, this.count, gl.UNSIGNED_SHORT, 0);
     }
+    if (stars) {
+      this.stars(planet.seed);
+      gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+      gl.useProgram(this.star.program);
+      setUniforms(gl, this.star, { ...lens, mSky: skyTurn, uDot: dot });
+      gl.bindVertexArray(this.starArray);
+      gl.drawArrays(gl.POINTS, 0, STARS);
+      gl.disable(gl.BLEND); gl.depthFunc(gl.LESS); gl.depthMask(true);
+    }
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this.empty);
@@ -2604,7 +3111,7 @@ class Renderer {
     setUniforms(gl, this.sky, {
       ...lens, ...sky, ...same, uEyeSea: (look.distance - 1) * (look.distance + 1),
       uIce: noiseOrigin(eye, ICE), uCrust: CRUST.flatMap((f) => noiseOrigin(eye, f)),
-      uTake: planet.water.take, uDeep: planet.water.deep, uWave: WAVES.flatMap((f) => noiseOrigin(eye, f)), uExposure: planet.exposure * mix(1.35, 1, smoothstep(0.05, 1, look.distance - 1)),
+      uTake: planet.water.take, uDeep: planet.water.deep, uWave: WAVES.flatMap((f) => noiseOrigin(eye, f)), mSky: skyTurn, uStars: stars, uPole: this.pole ?? [0, 1, 0], uCloudColour: planet.cloudColour, uExposure: planet.exposure * brightness(look, sun),
     }, { uScene: this.scene, uDepth: this.depth, uNoise: this.noise });
     gl.uniform1i(this.sky.u.uSteps, steps);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -2620,49 +3127,13 @@ class Renderer {
 return { Renderer };
 })();
 
-// src/planet/sun.js
-const module18 = (() => {
-// Where the sun stands. The planet is kept still and the sky turns round it, which
-// looks the same. The axis runs from pole to pole along y.
-
-const { normalize } = module1;
-
-/**
- * hour: 0 to 24, the time at the meridian where x = 0 and z > 0.
- * tilt: how far the axis leans towards the sun, in degrees. The season stands
- * still: it is always the longest day in the north.
- */
-function sunAt(hour, tilt) {
-  const turn = (hour - 12) / 24 * 2 * Math.PI, high = tilt * Math.PI / 180;
-  // The sun moves west, that is, towards smaller longitudes.
-  return [-Math.sin(turn) * Math.cos(high), Math.sin(high), Math.cos(turn) * Math.cos(high)];
-}
-
-/** Longitude in degrees, east positive, and latitude. */
-const longitude = ([x, , z]) => Math.atan2(x, z) * 180 / Math.PI;
-const latitude = (p) => Math.asin(Math.max(-1, Math.min(1, normalize(p)[1]))) * 180 / Math.PI;
-
-const wrap = (h) => ((h % 24) + 24) % 24;
-/** The time of day at a place, by its own sun. */
-const localHour = (place, hour) => wrap(hour + longitude(place) / 15);
-/** The setting that makes it `wanted` o'clock at a place. */
-const hourFor = (place, wanted) => wrap(wanted - longitude(place) / 15);
-
-/** How far the stars have turned, as a matrix from planet to sky, column by column. */
-function skyTurn(hour) {
-  const a = hour / 24 * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a);
-  return [c, 0, -s, 0, 1, 0, s, 0, c];
-}
-return { sunAt, longitude, latitude, localHour, hourFor, skyTurn };
-})();
-
 // src/render/palette.js
-const module19 = (() => {
+const module23 = (() => {
 // The look of a planet, worked out once for each change of its settings.
 
-const { airOf } = module13;
-const { biomesOf, colour } = module16;
-const { createRandom, hashText } = module3;
+const { airOf } = module16;
+const { biomesOf, colour } = module13;
+const { createRandom, hashText } = module4;
 
 // take: how fast the sea swallows red, green and blue, per radius of depth.
 // deep: the colour that comes back out of deep water.
@@ -2687,9 +3158,12 @@ const STONE = {
   lava: ['#2a2322', '#1c1716'], alien: ['#6a5f68', '#cdb9a2'], barren: ['#6f6b67', '#8a8682'],
 };
 
+const CLOUD_COLOUR = { desert: [0.88, 0.74, 0.6], lava: [0.3, 0.23, 0.2], alien: [0.9, 0.86, 0.88] };
+const RING_COLOURS = [[0.72, 0.62, 0.48], [0.62, 0.64, 0.68], [0.7, 0.5, 0.4], [0.55, 0.62, 0.66]];
+
 function lookOf(settings) {
   const random = createRandom(hashText(`${settings.seed}/look`));
-  const strange = random();
+  const strange = random(), ringTint = random(), ringSeed = random() * 8;
   const [rock, sand] = STONE[settings.kind];
   return {
     air: airOf(settings, strange),
@@ -2700,6 +3174,9 @@ function lookOf(settings) {
     rock: colour(rock), sand: colour(sand),
     shift: [settings.temp / 100, settings.wet / 100],
     lights: settings.lights / 100,
+    cloud: settings.cloud / 100, cloudColour: CLOUD_COLOUR[settings.kind] ?? [0.92, 0.93, 0.95],
+    ring: settings.ring / 100, ringColour: RING_COLOURS[Math.floor(ringTint * 4)], ringSeed,
+    seed: settings.seed,
     exposure: 1,
   };
 }
@@ -2707,7 +3184,7 @@ return { lookOf };
 })();
 
 // src/app/input.js
-const module20 = (() => {
+const module24 = (() => {
 // Turns the mouse, fingers and wheel into movements of the camera.
 
 const { clamp } = module1;
@@ -2778,69 +3255,273 @@ function listenToPointers(element, moves) {
 return { listenToPointers };
 })();
 
+// src/app/sharpness.js
+const module25 = (() => {
+// How sharp the picture is drawn. By itself it finds the sharpest one that this
+// computer draws smoothly: it steps down when pictures take long, and carefully up again.
+
+const LEVELS = [
+  { part: 0.45, steps: 8, cell: 12 },
+  { part: 0.6, steps: 10, cell: 10 },
+  { part: 0.8, steps: 12, cell: 8 },
+  { part: 1, steps: 16, cell: 7 },
+];
+/** No picture has more pixels inside than this. */
+const MOST = 2560 * 1440;
+const SLOW = 27, QUICK = 18.5; // Milliseconds for one picture.
+
+class Sharpness {
+  constructor() {
+    this.level = 2;
+    this.fixed = null; // A level chosen by hand.
+    this.sum = 0; this.count = 0; this.calm = 0;
+    this.patience = LEVELS.map(() => 2); // Good spells to wait for before trying a level again.
+  }
+
+  /** Takes in how long the last picture took. While the ground is being made, slow ones prove nothing. */
+  saw(ms, busy) {
+    if (this.fixed !== null || ms <= 0 || ms > 250) return; // Longer gaps are the browser's own.
+    this.sum += ms; this.count++;
+    if (this.sum < 1000 || this.count < 5) return;
+    const mean = this.sum / this.count;
+    this.sum = 0; this.count = 0;
+    if (mean > SLOW) {
+      this.calm = 0;
+      if (busy && mean < 60) return;
+      this.patience[this.level] = Math.min(this.patience[this.level] * 4, 120);
+      this.level = Math.max(0, this.level - 1);
+    } else if (mean < QUICK) {
+      if (++this.calm >= this.patience[Math.min(this.level + 1, LEVELS.length - 1)] && this.level < LEVELS.length - 1) { this.level++; this.calm = 0; }
+    } else this.calm = 0;
+  }
+
+  at(width, height) {
+    const { part, steps, cell } = LEVELS[this.fixed ?? this.level];
+    return { part: Math.min(part, Math.sqrt(MOST / (width * height))), steps, cell };
+  }
+}
+return { LEVELS, Sharpness };
+})();
+
 // src/app/app.js
-const module21 = (() => {
+const module26 = (() => {
 // The running program: one planet, one camera, one picture after another.
+// Knows nothing about buttons; panel.js calls it and asks it what to show.
 
 const { Orbit, lookFrom, surface } = module2;
-const { World } = module10;
-const { Maker } = module11;
-const { Renderer } = module17;
-const { sunAt } = module18;
-const { lookOf } = module19;
-const { listenToPointers } = module20;
-const { normalize } = module1;
+const { Flight, Tour, Blend } = module3;
+const { World } = module11;
+const { Maker } = module12;
+const { withSliders, celsius } = module10;
+const { placeName } = module13;
+const { RADIUS_KM } = module6;
+const { sunAt, skyTurn, localHour, hourFor, latitude, longitude } = module14;
+const { Renderer } = module22;
+const { lookOf } = module23;
+const { listenToPointers } = module24;
+const { Sharpness } = module25;
+const { length, normalize, scale } = module1;
 
 const TURN = 0.006; // Radians for one pixel of turning.
+/** Real seconds in which a planet's day passes when the clock runs. */
+const DAY = 90;
 
 class App {
   /** `page`: { canvas, startWorker, cores, ratio() }. */
   constructor(page, settings) {
     this.page = page;
     this.canvas = page.canvas;
-    const gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
-    if (!gl) throw new Error('no WebGL2');
-    this.renderer = new Renderer(gl);
+    this.start();
     this.maker = new Maker(page.startWorker, Math.max(1, Math.min(4, page.cores - 1)));
     this.world = new World(this.maker, (patch) => this.renderer.drop(patch));
     this.orbit = new Orbit();
-    this.world.show(settings);
+    this.camera = this.orbit; // The one in use: this.orbit, a Flight or a Tour.
+    this.mode = 'orbit';
+    this.blend = null;
+    this.hold = {}; // The keys and buttons held down, see Flight.step.
+    this.sharpness = new Sharpness();
+    this.hour = 14;
+    this.running = false; // Whether the time of day moves on.
+    this.last = null; this.clock = 0;
+    this.onMode = () => {};
+    this.show(settings);
+    this.listen();
+  }
+
+  start() {
+    const gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+    if (!gl) throw new Error('no WebGL2');
+    this.renderer = new Renderer(gl);
+  }
+
+  listen() {
+    const flying = (use) => { if (this.mode === 'tour') this.go('fly'); if (this.mode === 'fly') use(this.camera); };
+    const look = (dx, dy) => flying((flight) => flight.turn(-dx * this.pixel * 1.4, dy * this.pixel * 1.4));
     listenToPointers(this.canvas, {
       press: () => { this.orbit.drift = [0, 0]; },
-      drag: (dx, dy) => this.orbit.drag(dx, dy, this.pixel),
-      glide: (speed) => { this.orbit.drift = speed; },
-      turn: (dx, dy) => { this.orbit.spin(dx * TURN); this.orbit.leanBy(-dy * TURN); },
-      zoom: (factor) => this.orbit.zoom(factor),
-      spin: (angle) => this.orbit.spin(angle),
+      drag: (dx, dy) => (this.mode === 'orbit' ? this.orbit.drag(dx, dy, this.pixel) : look(dx, dy)),
+      glide: (speed) => { if (this.mode === 'orbit') this.orbit.drift = speed; },
+      turn: (dx, dy) => { if (this.mode === 'orbit') { this.orbit.spin(dx * TURN); this.orbit.leanBy(-dy * TURN); } else look(dx, dy); },
+      zoom: (factor) => (this.mode === 'orbit' ? this.orbit.zoom(factor) : flying((flight) => flight.shift(1 / factor))),
+      spin: (angle) => { if (this.mode === 'orbit') this.orbit.spin(angle); },
     });
-    this.hour = 14;
-    this.last = 0;
+    this.canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); this.lost = true; });
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      this.start();
+      this.world.forget();
+      this.lost = false;
+    });
+  }
+
+  get settings() { return this.world.settings; }
+
+  show(settings) { this.world.show(settings); }
+
+  /** Changes to 'orbit', 'fly' or 'tour', gliding from the camera in use to the new one. */
+  go(mode) {
+    if (mode === this.mode) return;
+    const { terrain } = this.world.current, from = this.pose ?? this.camera.pose(terrain);
+    const hand = this.mode === 'tour' && mode === 'fly';
+    if (mode === 'orbit') { this.orbit.take(this.camera.pose(terrain), terrain); this.orbit.goal = Math.max(this.orbit.goal, 0.35); this.camera = this.orbit; }
+    else this.camera = mode === 'fly' ? new Flight(from, terrain) : new Tour(from, terrain);
+    this.blend = new Blend(from, hand ? 0.8 : length(from.position) > 1.3 ? 3 : 1.6);
+    this.mode = mode;
+    this.onMode(mode);
+  }
+
+  /** Lets go of every key, as when the window loses the keyboard. */
+  letGo() { this.hold = {}; }
+
+  /** Moves the camera with the keys in hand. */
+  move(dt) {
+    const { hold, camera, orbit } = this, { terrain } = this.world.current;
+    if (this.mode === 'tour') {
+      if (['forward', 'right', 'up', 'turn', 'tip'].some((k) => hold[k])) this.go('fly');
+      else camera.step(dt, terrain, this.sun);
+    }
+    if (this.mode === 'fly') this.camera.step(dt, hold, terrain);
+    if (this.mode === 'orbit') {
+      const across = (hold.right ?? 0) + (hold.turn ?? 0), along = (hold.forward ?? 0) + (hold.tip ?? 0);
+      const pace = (hold.fast ? 1400 : 550) * dt;
+      if (across || along) orbit.drag(-across * pace, along * pace, this.pixel ?? 0.001);
+      if (hold.up) orbit.zoom(Math.exp(hold.up * dt * 1.6));
+      if (hold.roll) orbit.spin(hold.roll * dt * 1.2);
+      orbit.step(dt, this.pixel ?? 0.001);
+    }
   }
 
   /** Draws one picture. `time` is in milliseconds. */
   frame(time) {
-    const dt = Math.min(0.1, Math.max(0, (time - this.last) / 1000));
+    const passed = this.last === null ? 0 : Math.max(0, (time - this.last) / 1000);
     this.last = time;
-    const { canvas, orbit, world } = this;
+    if (this.lost) return;
+    const dt = Math.min(0.1, passed);
+    this.clock += dt;
+    if (this.running) this.hour = (this.hour + dt * 24 / DAY) % 24;
+    const { canvas, world, sharpness } = this;
+    this.sun = sunAt(this.hour, world.current.settings.tilt);
+    sharpness.saw(passed * 1000, world.missing > 0);
     const ratio = Math.min(2, this.page.ratio());
-    const width = Math.max(1, Math.round(canvas.clientWidth * ratio)), height = Math.max(1, Math.round(canvas.clientHeight * ratio));
-    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-    orbit.step(dt, this.pixel ?? 0.001);
+    const outWidth = Math.max(1, Math.round(canvas.clientWidth * ratio)), outHeight = Math.max(1, Math.round(canvas.clientHeight * ratio));
+    if (canvas.width !== outWidth || canvas.height !== outHeight) { canvas.width = outWidth; canvas.height = outHeight; }
+    const { part, steps, cell } = sharpness.at(outWidth, outHeight);
+    const width = Math.max(1, Math.round(outWidth * part)), height = Math.max(1, Math.round(outHeight * part));
+
+    this.move(dt);
     const { terrain } = world.current;
-    const pose = orbit.pose(terrain);
+    let pose = this.camera.pose(terrain);
+    if (this.blend) {
+      pose = this.blend.step(dt, pose, terrain);
+      if (this.blend.done) this.blend = null;
+    }
+    this.pose = pose;
     const look = lookFrom(pose, width, height, surface(terrain, normalize(pose.position)), terrain);
-    this.pixel = look.pixel * ratio; // The angle of one pixel of the page.
-    const patches = world.frame(look, 6, () => performance.now());
-    this.renderer.draw({ look, patches, sun: sunAt(this.hour, world.current.settings.tilt), planet: lookOf(world.current.settings), time: time / 1000, width, height });
+    this.pixel = look.pixel * height / Math.max(1, canvas.clientHeight); // The angle of one pixel of the page.
+    const patches = world.frame(look, cell, () => performance.now());
+    const { settings } = world.current; // Asked again: the planet may just have changed.
+    if (this.painted !== settings) { this.painted = settings; this.look = lookOf(settings); }
+    this.renderer.draw({
+      look, patches, sun: this.sun, skyTurn: skyTurn(this.hour), planet: this.look, time: this.clock, steps,
+      width, height, outWidth, outHeight, dot: Math.max(1, height / 900),
+    });
   }
+
+  /** The place below the middle of the picture when looking from outside, or below the camera when flying. */
+  get under() { return this.mode === 'orbit' ? this.orbit.under : normalize(this.pose?.position ?? [0, 0, 1]); }
+
+  /** What to tell about the place that is being looked at. */
+  here() {
+    const { under } = this, { terrain, climate, settings } = this.world.current;
+    const ground = terrain.height(...under), [warmth, rain] = withSliders(climate(...under, ground), settings);
+    const over = terrain.hasSea ? Math.max(0, ground) : ground;
+    return {
+      name: placeName(this.look ?? lookOf(settings), ground, warmth, rain),
+      ground: ground * RADIUS_KM, // Kilometres above the sea.
+      altitude: Math.max(0, length(this.pose?.position ?? scale(under, 2)) - 1 - over) * RADIUS_KM,
+      celsius: celsius(warmth), hour: localHour(under, this.hour), latitude: latitude(under), longitude: longitude(under),
+    };
+  }
+
+  /** Makes it this hour at the place being looked at. */
+  setLocalHour(hour) { this.hour = hourFor(this.under, hour); }
 }
-return { App };
+return { DAY, App };
+})();
+
+// src/app/keys.js
+const module27 = (() => {
+// The keyboard. Keys that move the camera work for as long as they are held.
+
+const MOVES = {
+  KeyW: ['forward', 1], KeyS: ['forward', -1], KeyD: ['right', 1], KeyA: ['right', -1],
+  ArrowUp: ['tip', 1], ArrowDown: ['tip', -1], ArrowRight: ['turn', 1], ArrowLeft: ['turn', -1],
+  KeyE: ['up', 1], Space: ['up', 1], KeyQ: ['up', -1], KeyC: ['up', -1], KeyZ: ['roll', 1], KeyX: ['roll', -1],
+};
+
+/**
+ * `hold(moves)` gets what is held down each time it changes; `press(key)` gets
+ * other keys, by the letter they stand for, and answers true if it used one.
+ */
+function listenToKeys(window, { hold, press }) {
+  const down = new Set();
+  let fast = false;
+  const tell = () => {
+    const moves = { fast };
+    for (const code of down) { const [name, by] = MOVES[code]; moves[name] = Math.max(-1, Math.min(1, (moves[name] ?? 0) + by)); }
+    hold(moves);
+  };
+  const free = () => { if (down.size || fast) { down.clear(); fast = false; tell(); } };
+  // A key typed into a box, or meant for a slider or button, is not for the camera.
+  const taken = ({ target, code }) => {
+    const tag = target?.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && target.type !== 'range' && target.type !== 'checkbox')) return true;
+    if (tag === 'INPUT' && target.type === 'range') return /^Arrow/.test(code);
+    return ['BUTTON', 'SUMMARY', 'INPUT', 'A'].includes(tag) && code === 'Space';
+  };
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Shift') { fast = true; tell(); return; }
+    if (event.ctrlKey || event.metaKey || event.altKey || taken(event)) return;
+    if (MOVES[event.code]) {
+      event.preventDefault();
+      if (!down.has(event.code)) { down.add(event.code); tell(); }
+    } else if (!event.repeat && press(event.key.toLowerCase())) event.preventDefault();
+  });
+  window.addEventListener('keyup', (event) => {
+    if (event.key === 'Shift') fast = false;
+    else if (!down.delete(event.code)) return;
+    tell();
+  });
+  window.addEventListener('blur', free);
+  return { free };
+}
+return { listenToKeys };
 })();
 
 // src/app/main.js
-const module22 = (() => {
-const { App } = module21;
-const { settingsFromSeed } = module5;
+const module28 = (() => {
+const { App } = module26;
+const { listenToKeys } = module27;
+const { settingsFromSeed } = module6;
 
 const canvas = document.getElementById('planet');
 const program = URL.createObjectURL(new Blob([document.getElementById('worker').textContent], { type: 'text/javascript' }));
@@ -2850,6 +3531,10 @@ const app = new App({
   cores: navigator.hardwareConcurrency || 2,
   ratio: () => window.devicePixelRatio || 1,
 }, settingsFromSeed('quiet-heron-512'));
+listenToKeys(window, {
+  hold: (moves) => { app.hold = moves; },
+  press: (key) => { const mode = { o: 'orbit', f: 'fly', t: 'tour' }[key]; if (mode) app.go(mode); return Boolean(mode); },
+});
 const next = (time) => { app.frame(time); requestAnimationFrame(next); };
 requestAnimationFrame(next);
 return {  };

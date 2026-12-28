@@ -32,13 +32,13 @@ export const SLIDER = Object.fromEntries(SLIDERS.map((s) => [s.id, s]));
 // the kind turns up, and every number missing here comes from BASE.
 const BASE = {
   sea: [55, 74], height: [7, 11], size: [45, 80], rough: [40, 65], ridge: [45, 80], warp: [25, 65], terrace: [0, 0],
-  crater: [0, 0], temp: [-6, 8], wet: [-8, 12], lights: [0, 0], air: [90, 115], cloud: [38, 58], ring: [0, 0], tilt: [8, 30],
+  crater: [0, 0], temp: [-6, 8], wet: [-8, 12], lights: [0, 0], air: [90, 115], cloud: [26, 46], ring: [0, 0], tilt: [8, 30],
 };
 export const KINDS = [
   { id: 'terra', name: 'Earth-like', share: 36, ranges: { lights: [0, 60] } },
-  { id: 'ocean', name: 'Archipelago', share: 12, ranges: { sea: [86, 95], size: [15, 45], height: [5, 9], temp: [4, 18], wet: [5, 25], cloud: [35, 60] } },
+  { id: 'ocean', name: 'Archipelago', share: 12, ranges: { sea: [86, 95], size: [15, 45], height: [5, 9], temp: [4, 18], wet: [5, 25], cloud: [28, 48] } },
   { id: 'desert', name: 'Desert', share: 14, ranges: { sea: [0, 6], height: [6, 12], terrace: [35, 85], temp: [10, 28], wet: [-40, -22], cloud: [4, 20], air: [60, 100], crater: [0, 25] } },
-  { id: 'ice', name: 'Ice', share: 11, ranges: { sea: [30, 60], temp: [-46, -30], height: [6, 11], cloud: [25, 50], air: [60, 100] } },
+  { id: 'ice', name: 'Ice', share: 11, ranges: { sea: [30, 60], temp: [-46, -30], height: [6, 11], cloud: [20, 40], air: [60, 100] } },
   { id: 'lava', name: 'Lava', share: 9, ranges: { sea: [25, 45], height: [7, 13], ridge: [60, 95], temp: [28, 45], wet: [-45, -30], cloud: [10, 35], air: [70, 130], crater: [0, 30] } },
   { id: 'alien', name: 'Strange', share: 11, ranges: { sea: [35, 70], terrace: [0, 60], warp: [40, 95], height: [6, 13] } },
   { id: 'barren', name: 'Barren moon', share: 7, ranges: { sea: [0, 0], height: [5, 9], crater: [65, 100], ridge: [5, 30], warp: [5, 25], rough: [35, 60], temp: [-20, 0], wet: [-50, -50], cloud: [0, 0], air: [0, 0] } },

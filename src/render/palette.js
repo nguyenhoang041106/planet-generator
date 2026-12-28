@@ -27,9 +27,12 @@ const STONE = {
   lava: ['#2a2322', '#1c1716'], alien: ['#6a5f68', '#cdb9a2'], barren: ['#6f6b67', '#8a8682'],
 };
 
+const CLOUD_COLOUR = { desert: [0.88, 0.74, 0.6], lava: [0.3, 0.23, 0.2], alien: [0.9, 0.86, 0.88] };
+const RING_COLOURS = [[0.72, 0.62, 0.48], [0.62, 0.64, 0.68], [0.7, 0.5, 0.4], [0.55, 0.62, 0.66]];
+
 export function lookOf(settings) {
   const random = createRandom(hashText(`${settings.seed}/look`));
-  const strange = random();
+  const strange = random(), ringTint = random(), ringSeed = random() * 8;
   const [rock, sand] = STONE[settings.kind];
   return {
     air: airOf(settings, strange),
@@ -40,6 +43,9 @@ export function lookOf(settings) {
     rock: colour(rock), sand: colour(sand),
     shift: [settings.temp / 100, settings.wet / 100],
     lights: settings.lights / 100,
+    cloud: settings.cloud / 100, cloudColour: CLOUD_COLOUR[settings.kind] ?? [0.92, 0.93, 0.95],
+    ring: settings.ring / 100, ringColour: RING_COLOURS[Math.floor(ringTint * 4)], ringSeed,
+    seed: settings.seed,
     exposure: 1,
   };
 }
