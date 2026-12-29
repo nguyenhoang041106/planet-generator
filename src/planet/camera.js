@@ -24,7 +24,13 @@ export function lookFrom(pose, width, height, ground, terrain) {
   const far2 = dot(pose.position, pose.position), distance = Math.sqrt(far2);
   const clear = Math.max(distance - 1 - ground, 1e-6);
   const inner = 1 + Math.min(0, terrain.lowest), outer = 1 + Math.max(terrain.highest, 0);
-  const near = Math.max(clear * 0.25, 2e-6);
+  let near = Math.max(clear * 0.25, 2e-6);
+  // Beside a steep cliff the picture must begin closer still, or one would look into the rock.
+  const blocked = () => [-1, 0, 1].some((x) => [-1, 0, 1].some((y) => {
+    const p = addScaled(pose.position, addScaled(addScaled(forward, right, x * wide), up, y * tall), near), r = length(p);
+    return r < 1 + terrain.highest && r < 1 + terrain.height(p[0] / r, p[1] / r, p[2] / r);
+  }));
+  if (clear < 0.04) for (let i = 0; i < 6 && near > 2e-6 && blocked(); i++) near = Math.max(near / 2, 2e-6);
   const far = Math.sqrt(Math.max(0, far2 - inner * inner)) + Math.sqrt(outer * outer - inner * inner) + 0.01;
   return { position: pose.position, forward, right, up, wide, tall, planes, near, far, distance, clear, pixel: 2 * tall / height };
 }

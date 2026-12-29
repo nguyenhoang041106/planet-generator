@@ -55,3 +55,11 @@ test('seeds are tidied: no breaks, no tildes, not endless', () => {
   assert.doesNotThrow(() => encodeURIComponent(cleanSeed('a\ud83eb')));
   assert.equal(cleanSeed(cleanSeed(`${'a'.repeat(39)} b`)), cleanSeed(`${'a'.repeat(39)} b`));
 });
+
+test('a seed looks the same, however its accents were typed, and signs that cannot be seen do not count', () => {
+  const [short, long] = ['NFC', 'NFD'].map((form) => 'H\u00e0 N\u1ed9i'.normalize(form));
+  assert.notEqual(short, long);
+  assert.equal(cleanSeed(short), cleanSeed(long));
+  assert.equal(cleanSeed('\ufeffmisty\u200b-\u200ereef-\u202e12\u2069'), 'misty-reef-12');
+  assert.equal(cleanSeed('\u200b\u200f'), '');
+});

@@ -66,8 +66,9 @@ export function startPanel({ window, app, first }) {
   for (const group of GROUPS) {
     const list = SLIDERS.filter((s) => s.group === group).map((slider) => {
       const input = make('input', { type: 'range', id: `slider-${slider.id}`, min: slider.min, max: slider.max, step: slider.step });
-      const output = make('output', { htmlFor: input.id }), undo = make('button', { type: 'button', textContent: '\u21ba', title: `Put ${slider.label.toLowerCase()} back`, 'aria-label': `Put ${slider.label.toLowerCase()} back` });
+      const output = make('span', { className: 'value' }), undo = make('button', { type: 'button', textContent: '\u21ba', title: `Put ${slider.label.toLowerCase()} back`, 'aria-label': `Put ${slider.label.toLowerCase()} back` });
       input.addEventListener('input', () => show({ ...settings, [slider.id]: Number(input.value) }, slider.id));
+      input.addEventListener('change', () => { lastChange = null; }); // Let go: the next drag is a step of its own.
       undo.addEventListener('click', () => { show({ ...settings, [slider.id]: own()[slider.id] }); input.focus(); });
       const row = make('div', { className: 'slider' }, make('label', { htmlFor: input.id, textContent: slider.label }), output, undo, input);
       if (slider.hint) { row.append(make('small', { id: `${input.id}-hint`, textContent: slider.hint })); input.setAttribute('aria-describedby', `${input.id}-hint`); }
@@ -174,10 +175,9 @@ export function startPanel({ window, app, first }) {
   const hold = () => { app.hold = { ...byKeys }; for (const k of ['forward', 'right', 'up']) if (byStick[k]) app.hold[k] = byStick[k]; };
   const stick = listenToStick({ stick: at('stick'), rise: at('rise'), sink: at('sink') }, (moves) => { byStick = moves; hold(); });
   app.onMode = mode;
-  for (const button of at('modes').children) button.addEventListener('click', (event) => {
-    if (event.detail > 0) button.blur(); // After a mouse click the space bar is for rising again.
-    app.go(button.dataset.mode);
-  });
+  for (const button of at('modes').children) button.addEventListener('click', () => app.go(button.dataset.mode));
+  // After a mouse click the space bar is for rising again, and does not press the button once more.
+  document.addEventListener('click', (event) => { if (event.detail > 0) event.target.closest?.('button, summary')?.blur(); });
 
   function play(on = !app.running) {
     app.running = on;
@@ -214,12 +214,12 @@ export function startPanel({ window, app, first }) {
   const isOpen = () => !document.body.classList.contains('closed');
   panel(!narrow());
   at('toggle-panel').addEventListener('click', () => panel(!isOpen()));
-  function bare(on) {
+  function bare(on, byButton = false) {
     document.body.classList.toggle('bare', on);
     at('show-all').hidden = !on;
-    if (on) at('show-all').focus({ preventScroll: true });
+    if (on && byButton) at('show-all').focus({ preventScroll: true });
   }
-  at('hide-all').addEventListener('click', () => bare(true));
+  at('hide-all').addEventListener('click', (event) => bare(true, event.detail === 0));
   at('show-all').addEventListener('click', () => bare(false));
 
   const guide = at('guide');

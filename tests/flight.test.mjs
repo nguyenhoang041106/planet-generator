@@ -120,3 +120,13 @@ test('coming back to the view from outside keeps the place', () => {
   near(dot(orbit.under, f.under), 1, 1e-12);
   assert.ok(dot(orbit.heading, f.heading) > 0.999);
 });
+
+test('the way to the ground is smooth on dry planets too, whose plains lie deep', () => {
+  const deep = { height: () => -0.006, hasSea: false, lowest: -0.01, highest: 0.01 };
+  const o = new Orbit(); o.under = normalize([1, 0.2, 0.1]); o.northUp(); o.altitude = o.goal = 0.02;
+  const from = o.pose(deep), to = new Flight(from, deep, 0.005).pose();
+  const blend = new Blend(from, 2), high = [length(from.position)];
+  while (!blend.done) high.push(length(blend.step(1 / 60, to, deep).position));
+  const steps = high.slice(1).map((h, i) => Math.abs(h - high[i]));
+  assert.ok(Math.max(...steps) < 4 * Math.abs(high[0] - high.at(-1)) / steps.length, `a jump of ${Math.max(...steps) * 600} km`);
+});

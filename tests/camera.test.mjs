@@ -4,7 +4,7 @@ import { Orbit, lookFrom, surface, LOWEST } from '../src/planet/camera.js';
 import { Terrain } from '../src/planet/terrain.js';
 import { settingsFromSeed } from '../src/planet/settings.js';
 import { createRandom } from '../src/core/random.js';
-import { dot, length, scale, sub, normalize } from '../src/core/math.js';
+import { addScaled, dot, length, scale, sub, normalize } from '../src/core/math.js';
 
 const terrain = new Terrain(settingsFromSeed('camera', 'terra'));
 const random = createRandom(5);
@@ -68,4 +68,16 @@ test('near and far limits hold everything that can be seen', () => {
     assert.ok(look.near < clear(p.position) && look.near > 0);
     assert.ok(look.far > Math.sqrt(length(p.position) ** 2 - 1));
   }
+});
+
+test('the near limit of drawing does not cut into a steep cliff beside the camera', () => {
+  // A wall that rises 3 km within 100 metres, seen from 150 metres before it, at half its height.
+  const wall = { height: (x, y) => 0.005 * Math.min(1, Math.max(0, (y - 0.00025) * 6000)), hasSea: false, lowest: 0, highest: 0.005 };
+  const pose = { position: [1.0025, 0, 0], forward: [0, 1, 0], up: [1, 0, 0] };
+  const look = lookFrom(pose, 1600, 900, 0, wall);
+  for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) {
+    const ray = addScaled(addScaled(look.forward, look.right, x * look.wide), look.up, y * look.tall), p = addScaled(pose.position, ray, look.near), r = length(p);
+    assert.ok(r > 1 + wall.height(...scale(p, 1 / r)), `corner ${x} ${y} is inside the wall`);
+  }
+  assert.ok(look.near >= 1e-6);
 });

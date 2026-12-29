@@ -133,8 +133,8 @@ export class Blend {
     const t = smoothstep(0, 1, this.time / this.seconds);
     if (t >= 1) return to;
     const a = length(this.from.position), b = length(to.position);
-    const height = (r) => Math.max(r - 1, 1e-4);
-    const r = 1 + height(a) ** (1 - t) * height(b) ** t;
+    const floor = 1 + (terrain.hasSea ? 0 : Math.min(0, terrain.lowest)), height = (r) => Math.max(r - floor, 1e-4);
+    const r = floor + height(a) ** (1 - t) * height(b) ** t;
     const way = (p, q) => { const v = p.map((x, i) => mix(x, q[i], t)); return length(v) > 0.05 ? normalize(v) : t < 0.5 ? p : q; };
     const forward = way(this.from.forward, to.forward);
     const up = tangent(way(this.from.up, to.up), forward);

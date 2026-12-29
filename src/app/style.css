@@ -92,8 +92,8 @@ body.bare { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0,
 #kinds button { min-height: 32px; padding: 0 11px; border-radius: 16px; }
 .slider { display: flex; flex-wrap: wrap; align-items: center; margin-top: 10px; column-gap: 6px; }
 .slider label { flex: 1; }
-.slider output { font-variant-numeric: tabular-nums; color: var(--soft); }
-.slider.moved output { color: var(--sun); }
+.slider .value { font-variant-numeric: tabular-nums; color: var(--soft); }
+.slider.moved .value { color: var(--sun); }
 .slider input, .slider small { flex: 0 0 100%; }
 .slider button { min-height: 24px; width: 28px; padding: 0; border: 0; background: none; font-size: 16px; line-height: 1; color: var(--sun); visibility: hidden; }
 .slider.moved button { visibility: visible; }

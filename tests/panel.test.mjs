@@ -220,3 +220,33 @@ test('every control has a name, and every id is used once', async () => {
   }
   p.done();
 });
+
+test('dragging one slider twice makes two steps back', async () => {
+  const p = await open({ hash: '#abc' }), drag = (to) => { for (const v of to) p.slide('slider-sea', v); p.at('slider-sea').dispatchEvent(new p.window.Event('change', { bubbles: true })); };
+  drag([20, 25, 30]); drag([40, 45]);
+  p.click('back'); assert.equal(p.code(), 'abc~sea:30');
+  p.click('back'); assert.equal(p.code(), 'abc');
+  p.done();
+});
+
+test('after a mouse click on a button the space bar flies, after a key press the button keeps it', async () => {
+  const p = await open({ hash: '#abc' });
+  const press = (id, detail) => { p.at(id).focus(); p.at(id).dispatchEvent(new p.window.MouseEvent('click', { bubbles: true, detail })); };
+  for (const id of ['play', 'new', 'toggle-panel', 'north']) {
+    press(id, 1); assert.notEqual(p.document.activeElement, p.at(id), `${id} by mouse`);
+    press(id, 0); assert.equal(p.document.activeElement, p.at(id), `${id} by key`);
+  }
+  p.document.activeElement.blur();
+  p.key('h'); assert.ok(p.document.body.classList.contains('bare'));
+  assert.notEqual(p.document.activeElement, p.at('show-all'), 'the letter H leaves the space bar alone');
+  p.key('h'); press('hide-all', 0);
+  assert.equal(p.document.activeElement, p.at('show-all'), 'whoever uses the buttons by key finds the way back');
+  p.done();
+});
+
+test('the guide scrolls by key, and moving a slider does not make a screen reader read every number', async () => {
+  const p = await open({ hash: '#abc' });
+  assert.equal(p.at('guide-body').getAttribute('tabindex'), '0');
+  assert.equal(p.document.querySelectorAll('output:not([aria-live=off])').length, 0);
+  p.done();
+});

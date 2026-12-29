@@ -53,3 +53,20 @@ test('typing in a box or pressing Ctrl does not fly the camera', () => {
   assert.ok(k.send('keydown', 'KeyF')); assert.deepEqual(k.pressed, ['f']);
   k.send('keydown', 'KeyW', { target: { tagName: 'INPUT', type: 'range' } }); assert.equal(k.now().forward, 1);
 });
+
+test('a very slow computer gets a lighter picture too, but one long gap proves nothing', () => {
+  const s = new Sharpness();
+  for (let i = 0; i < 60; i++) s.saw(500, false);
+  assert.equal(s.level, 0);
+  const t = new Sharpness(); // Someone looks at another page now and then.
+  for (let i = 0; i < 3000; i++) t.saw(i % 200 === 0 ? 5000 : 20, false);
+  assert.equal(t.level, 2);
+});
+
+test('a key held together with Cmd does not stay down: a Mac never tells that it was let go', () => {
+  const k = keyboard();
+  k.send('keydown', 'KeyW'); assert.equal(k.now().forward, 1);
+  k.send('keydown', 'MetaLeft', { key: 'Meta', metaKey: true });
+  k.send('keyup', 'MetaLeft', { key: 'Meta' });
+  assert.equal(k.now().forward ?? 0, 0);
+});

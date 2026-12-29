@@ -50,9 +50,12 @@ const snap = (slider, value) => {
   return Math.round(n * 10) / 10;
 };
 
-/** A seed as it is used: no line breaks, no "~", at most 40 characters. */
+/**
+ * A seed as it is used: no line breaks, no "~", at most 40 characters. Two seeds that
+ * look the same are the same: accents are joined to their letters, unseen signs go.
+ */
 export function cleanSeed(text) {
-  const tidy = String(text ?? '').replace(/[\ud800-\udfff]/gu, '').replace(/[\u0000-\u001f\u007f~]/g, ' ').replace(/\s+/g, ' ').trim();
+  const tidy = String(text ?? '').normalize('NFC').replace(/[\ud800-\udfff\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/gu, '').replace(/[\u0000-\u001f\u007f~]/g, ' ').replace(/\s+/g, ' ').trim();
   return Array.from(tidy).slice(0, 40).join('').trim();
 }
 

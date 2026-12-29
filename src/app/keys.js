@@ -37,6 +37,7 @@ export function listenToKeys(window, { hold, press, busy = () => false }) {
     } else if (!event.repeat && press(event.key.toLowerCase())) event.preventDefault();
   });
   window.addEventListener('keyup', (event) => {
+    if (event.key === 'Meta') { free(); return; } // Of keys let go while Cmd is down, a Mac tells nothing.
     if (event.key === 'Shift') fast = false;
     else if (!down.delete(event.code)) return;
     tell();

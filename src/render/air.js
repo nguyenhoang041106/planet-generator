@@ -56,7 +56,7 @@ export function chapman(x, h, cos) {
   const c = Math.sqrt(1.5707963 * (x + h));
   if (cos >= 0) return c / ((c - 1) * cos + 1) * Math.exp(-h);
   // Looking down: the whole ray through the lowest point, less the part behind the start.
-  const low = Math.sqrt(1 - cos * cos) * (x + h);
+  const low = Math.sqrt(Math.max(1e-6, 1 - cos * cos)) * (x + h);
   return 2 * Math.sqrt(1.5707963 * low) * Math.exp(Math.min(x - low, 60)) - c / ((c - 1) * -cos + 1) * Math.exp(-h);
 }
 
@@ -70,7 +70,7 @@ float chapman(float x, float h, float c) {
   float s = sqrt(1.5707963 * (x + h));
   float up = s / ((s - 1.0) * abs(c) + 1.0) * exp(-h);
   if (c >= 0.0) return up;
-  float low = sqrt(max(0.0, 1.0 - c * c)) * (x + h);
+  float low = sqrt(max(1e-6, 1.0 - c * c)) * (x + h); // Never nothing: straight down, too, the planet is in the way.
   return 2.0 * sqrt(1.5707963 * low) * exp(min(x - low, 60.0)) - up;
 }
 // The share of sunlight that reaches a point. It is zero in the shadow of the planet.

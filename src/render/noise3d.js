@@ -81,6 +81,7 @@ export function createNoiseTexture(gl) {
 /** Reads the block at a frequency. `middle` is the eye times the frequency, kept small by the program, so that nothing jitters close to the ground. */
 export const NOISE = `
 uniform highp sampler3D uNoise;
+const float NOISE_TEXELS = ${(NOISE_SIZE / NOISE_PERIOD).toFixed(1)}; // Points of the block to one wave.
 vec4 noiseAt(vec3 p) { return texture(uNoise, p / ${NOISE_PERIOD.toFixed(1)}); }
 vec4 noiseAt(vec3 p, float lod) { return textureLod(uNoise, p / ${NOISE_PERIOD.toFixed(1)}, lod); }
 `;

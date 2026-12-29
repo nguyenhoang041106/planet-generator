@@ -15,13 +15,16 @@ export class Sharpness {
   constructor() {
     this.level = 2;
     this.fixed = null; // A level chosen by hand.
-    this.sum = 0; this.count = 0; this.calm = 0;
+    this.sum = 0; this.count = 0; this.calm = 0; this.gaps = 0;
     this.patience = LEVELS.map(() => 2); // Good spells to wait for before trying a level again.
   }
 
   /** Takes in how long the last picture took. While the ground is being made, slow ones prove nothing. */
   saw(ms, busy) {
-    if (this.fixed !== null || ms <= 0 || ms > 250) return; // Longer gaps are the browser's own.
+    if (this.fixed !== null || ms <= 0) return;
+    // One long gap is the browser's own. Three in a row are a computer that has a hard time.
+    this.gaps = ms > 250 ? this.gaps + 1 : 0;
+    if (this.gaps === 1 || this.gaps === 2) return;
     this.sum += ms; this.count++;
     if (this.sum < 1000 || this.count < 5) return;
     const mean = this.sum / this.count;
