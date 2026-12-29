@@ -97,3 +97,24 @@ test('sky and climate sliders take effect at once and make no new ground', async
   assert.equal(world.current, current);
   assert.equal(world.current.settings.cloud, 3);
 });
+
+test('an answer that comes after the planet was replaced is thrown away', async () => {
+  const maker = new Maker(() => new FakeWorker(), 1), got = [];
+  open(maker).show(base);
+  world.frame(view(), 5, now);
+  assert.ok(maker.asked.size > 0);
+  maker.onPatch = (planet, job) => got.push([planet.id, job.id]);
+  world.start({ ...base, height: 2 });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(FakeWorker.all.at(-1).sent > 2);
+  assert.deepEqual(got, []);
+});
+
+test('when the graphics card is lost while a new planet is being made, the new one comes back', async () => {
+  open(new Maker(() => new FakeWorker(), 2)).show(base);
+  await run();
+  world.show({ ...base, height: 2 });
+  world.forget();
+  await run();
+  assert.equal(world.current.settings.height, 2);
+});

@@ -52,3 +52,63 @@ test('rising through the layer of clouds, the picture changes bit by bit', () =>
   }
   assert.ok(worst < 0.02, `${(worst * 100).toFixed(1)}% of the picture jumps`);
 });
+
+/** Looking at the middle of the planet from outside. */
+const outside = (from) => { const forward = normalize(scale(from, -1)); return { position: from, forward, up: tangent([0, 1, 0], forward) }; };
+const look = (settings, pose, sun) => { stage.setPlanet(settings); return stage.draw(pose, sun, { stars: 0 }); };
+/** Mean red, green and blue of the middle of the picture. */
+const middle = (pixels, half = 30) => {
+  const sum = [0, 0, 0];
+  for (let y = MY - half; y <= MY + half; y++) for (let x = MX - half; x <= MX + half; x++) for (let c = 0; c < 3; c++) sum[c] += pixels[(y * W + x) * 4 + c];
+  return sum.map((v) => v / (2 * half + 1) ** 2);
+};
+
+test('the near half of the ring passes in front of the planet and its clouds, the far half behind', () => {
+  // The sun stands in the plane of the ring, so that the ring throws no shadow but a thin line.
+  const pose = outside(scale(normalize([0, 0.26, 1]), 4)), sun = [0.5, 0, 1];
+  const cloudy = { ...base, cloud: 100 }, without = look(cloudy, pose, sun), ringed = look({ ...cloudy, ring: 100 }, pose, sun);
+  // Rows inside the disc of the planet, straight below and above its middle.
+  const changed = (from, to) => { let n = 0; for (let y = from; y < to; y++) if (Math.abs(value(ringed, MX, y) - value(without, MX, y)) > 25) n++; return n; };
+  const radius = Math.floor(80 / Math.tan(Math.PI / 8) / Math.sqrt(15)) - 3;
+  assert.ok(changed(MY + 6, MY + radius) > 8, `front ${changed(MY + 6, MY + radius)}`);
+  assert.equal(changed(MY - radius, MY - 6), 0, 'behind the planet');
+});
+
+test('towns shine on the night side, and not by day', () => {
+  const land = { ...base, sea: 20 }, pose = outside([0.6, 0.5, 2]), sum = (s, sun) => middle(look(s, pose, sun)).reduce((a, b) => a + b);
+  const night = [-0.6, -0.5, -2], day = [0.6, 0.5, 2];
+  assert.ok(sum({ ...land, lights: 100 }, night) > sum(land, night) + 3, `${sum({ ...land, lights: 100 }, night)} ${sum(land, night)}`);
+  assert.ok(Math.abs(sum({ ...land, lights: 100 }, day) - sum(land, day)) < 1);
+});
+
+test('a sea of lava glows red in the dark, a sea of water does not', () => {
+  const pose = outside([0, 0.4, 2.2]), night = [0, -0.4, -2.2];
+  const lava = middle(look({ ...settingsFromSeed('views', 'lava'), sea: 100, cloud: 0, ring: 0 }, pose, night)), water = middle(look(base, pose, night));
+  assert.ok(lava[0] > 40 && lava[0] > 2 * lava[2], `lava ${lava}`);
+  assert.ok(water[0] < 15, `water ${water}`);
+});
+
+test('a cold sea freezes at the pole and stays open at the equator', () => {
+  const cold = { ...base, temp: -15 }, warm = { ...base, temp: 40 };
+  const pole = outside([0.1, 2.2, 0.1]), side = outside([2.2, 0, 0]), sun = [1, 1.2, 0];
+  assert.ok(middle(look(cold, pole, sun))[0] > middle(look(warm, pole, sun))[0] + 60);
+  assert.ok(Math.abs(middle(look(cold, side, sun), 10)[0] - middle(look(warm, side, sun), 10)[0]) < 3);
+});
+
+test('temperature and rainfall change the colour of the land: cold is white, wet is green', () => {
+  const land = { ...base, sea: 0, height: 8, air: 0 }, pose = outside([0, 0.2, 2.2]), sun = [0.3, 0.3, 1];
+  const of = (more, from = pose) => middle(look({ ...land, ...more }, from, sun));
+  const north = outside([0, 1.7, 1.4]), cold = of({ temp: -50 }, north), mild = of({ temp: 15 }, north);
+  const dry = of({ temp: 15, wet: -50 }), wet = of({ temp: 15, wet: 50 });
+  assert.ok(Math.min(...cold) > Math.min(...mild) + 60, `cold ${cold}, mild ${mild}`);
+  assert.ok(dry[0] > dry[1] && wet[1] > wet[0], `dry ${dry}, wet ${wet}`);
+});
+
+test('patches that are not needed any more are cleared from the graphics card', () => {
+  stage.setPlanet(base);
+  stage.draw(outside([0, 0, 3]), [0, 0, 1]);
+  const { gl, renderer } = stage, patch = [...stage.ground.patches.values()].find((p) => p.points);
+  assert.ok(gl.isBuffer(patch.points) && gl.isVertexArray(patch.array));
+  renderer.drop(patch);
+  assert.ok(!gl.isBuffer(patch.points) && !gl.isVertexArray(patch.array));
+});

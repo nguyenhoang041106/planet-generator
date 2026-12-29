@@ -81,3 +81,13 @@ test('the near limit of drawing does not cut into a steep cliff beside the camer
   }
   assert.ok(look.near >= 1e-6);
 });
+
+test('from above the highest mountains too, the near limit does not cut off a peak beside the camera', () => {
+  const peak = { height: (x, y) => (y > 0.004 ? 0.033 : 0), hasSea: false, lowest: 0, highest: 0.033 };
+  const pose = { position: [1.05, 0, 0], forward: normalize([-0.6, 0.8, 0]), up: normalize([0.8, 0.6, 0]) };
+  const look = lookFrom(pose, 1600, 900, 0, peak);
+  for (let x = -1; x <= 1; x += 0.25) for (let y = -1; y <= 1; y += 0.25) {
+    const ray = addScaled(addScaled(look.forward, look.right, x * look.wide), look.up, y * look.tall), p = addScaled(pose.position, ray, look.near), r = length(p);
+    assert.ok(r > 1 + peak.height(...scale(p, 1 / r)), `point ${x} ${y} is inside the rock`);
+  }
+});

@@ -250,3 +250,82 @@ test('the guide scrolls by key, and moving a slider does not make a screen reade
   assert.equal(p.document.querySelectorAll('output:not([aria-live=off])').length, 0);
   p.done();
 });
+
+const kilometres = (p) => parseFloat(p.at('altitude').textContent.replace(/,/g, '')) * (/km/.test(p.at('altitude').textContent) ? 1 : 0.001);
+const finger = (p, type, x, y, id = 1) => {
+  const event = new p.window.MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'pointerId', { value: id });
+  p.at('planet').dispatchEvent(event);
+};
+
+test('the wheel and two fingers bring the planet closer, down to a little above the sea', async () => {
+  const p = await open({ hash: '#abc~sea:100' }), wheel = (deltaY) => p.at('planet').dispatchEvent(new p.window.WheelEvent('wheel', { deltaY, cancelable: true }));
+  const far = kilometres(p);
+  wheel(-240); await p.run(30, 50); const near = kilometres(p); assert.ok(near < far * 0.8, `${far} ${near}`);
+  finger(p, 'pointerdown', 80, 70, 1); finger(p, 'pointerdown', 120, 70, 2); finger(p, 'pointermove', 180, 70, 2);
+  await p.run(30, 50); const nearer = kilometres(p); assert.ok(nearer < near * 0.7, `${near} ${nearer}`);
+  finger(p, 'pointerup', 80, 70, 1); finger(p, 'pointerup', 180, 70, 2);
+  for (let i = 0; i < 40; i++) wheel(-240);
+  await p.run(60, 100);
+  // The sea is what one is above: its floor, kilometres further down, does not count.
+  assert.ok(kilometres(p) > 0.1 && kilometres(p) < 0.4, p.at('altitude').textContent);
+  p.done();
+});
+
+test('dragging while flying takes the picture along with the hand', async () => {
+  const p = await open({ hash: '#abc~sea:0~cld:0' });
+  p.key('f'); await p.run(60, 100);
+  const before = p.pixels();
+  finger(p, 'pointerdown', 100, 100); finger(p, 'pointermove', 108, 100); finger(p, 'pointerup', 108, 100);
+  await p.run(1);
+  const after = p.pixels(), { width, height } = before;
+  // Which shift to the side makes the new picture fit the old one?
+  let best = 0, least = Infinity;
+  for (let shift = -16; shift <= 16; shift++) {
+    let sum = 0;
+    for (let y = height >> 1; y < height; y++) for (let x = 20; x < width - 20; x++) sum += Math.abs(after.data[(y * width + x) * 4 + 1] - before.data[(y * width + x - shift) * 4 + 1]);
+    if (sum < least) { least = sum; best = shift; }
+  }
+  assert.ok(best >= 6 && best <= 15, `the picture moved by ${best}`);
+  p.done();
+});
+
+test('opening the guide while flying lets go of the keys', async () => {
+  const p = await open({ hash: '#abc' });
+  p.key('f'); await p.run(30, 100);
+  p.key('w'); await p.run(20, 100); assert.notEqual(p.at('speed').textContent, '0 m/s');
+  p.key('g'); await p.run(40, 100); assert.equal(p.at('speed').textContent, '0 m/s');
+  p.done();
+});
+
+test('after a long pause the day goes on from where it was', async () => {
+  const p = await open({ hash: '#abc' });
+  p.slide('hour', 12); p.click('play');
+  await p.run(1, 40000); await p.run(20, 1);
+  const [h, m] = p.at('clock').textContent.split(':').map(Number);
+  assert.ok(h === 12 && m < 10, p.at('clock').textContent);
+  p.done();
+});
+
+test('a saved picture is as fine as it gets, whatever the quality on the screen', async () => {
+  const p = await open({ hash: '#abc' });
+  for (let i = 0; i < 6; i++) p.at('planet').dispatchEvent(new p.window.WheelEvent('wheel', { deltaY: -200, cancelable: true }));
+  await p.run(20);
+  p.at('quality').value = '0'; p.at('quality').dispatchEvent(new p.window.Event('change')); await p.run(10);
+  const fine = ({ data }) => { let sum = 0; for (let i = 4; i < data.length - 4; i += 4) sum += Math.abs(2 * data[i] - data[i - 4] - data[i + 4]); return sum; };
+  let saved = null;
+  p.window.HTMLAnchorElement.prototype.click = () => {};
+  p.window.HTMLCanvasElement.prototype.toBlob = function toBlob(done) { saved = p.pixels(); done(null); };
+  const screen = fine(p.pixels());
+  p.click('save'); await p.run(2);
+  assert.ok(fine(saved) > screen * 1.1, `${fine(saved)} ${screen}`);
+  p.done();
+});
+
+test('screens with small pixels get a sharper picture, up to twice as sharp', async () => {
+  for (const [ratio, factor] of [[1, 1], [1.5, 1.5], [3, 2]]) {
+    const p = await open({ hash: '#abc', ratio });
+    assert.equal(p.at('planet').width, 200 * factor);
+    p.done();
+  }
+});

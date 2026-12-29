@@ -101,8 +101,8 @@ body.bare { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0,
 #kinds button { min-height: 32px; padding: 0 11px; border-radius: 16px; }
 .slider { display: flex; flex-wrap: wrap; align-items: center; margin-top: 10px; column-gap: 6px; }
 .slider label { flex: 1; }
-.slider output { font-variant-numeric: tabular-nums; color: var(--soft); }
-.slider.moved output { color: var(--sun); }
+.slider .value { font-variant-numeric: tabular-nums; color: var(--soft); }
+.slider.moved .value { color: var(--sun); }
 .slider input, .slider small { flex: 0 0 100%; }
 .slider button { min-height: 24px; width: 28px; padding: 0; border: 0; background: none; font-size: 16px; line-height: 1; color: var(--sun); visibility: hidden; }
 .slider.moved button { visibility: visible; }
@@ -275,7 +275,7 @@ kbd { display: inline-block; min-width: 22px; padding: 0 5px; border: 1px solid 
 </aside>
 
 <dialog id="guide" aria-labelledby="guide-title">
-  <div id="guide-body">
+  <div id="guide-body" tabindex="0">
     <h2 id="guide-title">How it works</h2>
     <p>Every planet comes from its <b>seed</b>, a short text. The same seed always gives the same planet, on any computer. Nothing is downloaded or sent anywhere.</p>
 
@@ -523,9 +523,12 @@ const snap = (slider, value) => {
   return Math.round(n * 10) / 10;
 };
 
-/** A seed as it is used: no line breaks, no "~", at most 40 characters. */
+/**
+ * A seed as it is used: no line breaks, no "~", at most 40 characters. Two seeds that
+ * look the same are the same: accents are joined to their letters, unseen signs go.
+ */
 function cleanSeed(text) {
-  const tidy = String(text ?? '').replace(/[\ud800-\udfff]/gu, '').replace(/[\u0000-\u001f\u007f~]/g, ' ').replace(/\s+/g, ' ').trim();
+  const tidy = String(text ?? '').normalize('NFC').replace(/[\ud800-\udfff\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/gu, '').replace(/[\u0000-\u001f\u007f~]/g, ' ').replace(/\s+/g, ' ').trim();
   return Array.from(tidy).slice(0, 40).join('').trim();
 }
 
@@ -1148,7 +1151,13 @@ function lookFrom(pose, width, height, ground, terrain) {
   const far2 = dot(pose.position, pose.position), distance = Math.sqrt(far2);
   const clear = Math.max(distance - 1 - ground, 1e-6);
   const inner = 1 + Math.min(0, terrain.lowest), outer = 1 + Math.max(terrain.highest, 0);
-  const near = Math.max(clear * 0.25, 2e-6);
+  let near = Math.max(clear * 0.25, 2e-6);
+  // Beside a steep cliff the picture must begin closer still, or one would look into the rock.
+  const blocked = () => [-1, 0, 1].some((x) => [-1, 0, 1].some((y) => {
+    const p = addScaled(pose.position, addScaled(addScaled(forward, right, x * wide), up, y * tall), near), r = length(p);
+    return r < 1 + terrain.highest && r < 1 + terrain.height(p[0] / r, p[1] / r, p[2] / r);
+  }));
+  if (clear < 0.04) for (let i = 0; i < 6 && near > 2e-6 && blocked(); i++) near = Math.max(near / 2, 2e-6);
   const far = Math.sqrt(Math.max(0, far2 - inner * inner)) + Math.sqrt(outer * outer - inner * inner) + 0.01;
   return { position: pose.position, forward, right, up, wide, tall, planes, near, far, distance, clear, pixel: 2 * tall / height };
 }
@@ -1367,8 +1376,8 @@ class Blend {
     const t = smoothstep(0, 1, this.time / this.seconds);
     if (t >= 1) return to;
     const a = length(this.from.position), b = length(to.position);
-    const height = (r) => Math.max(r - 1, 1e-4);
-    const r = 1 + height(a) ** (1 - t) * height(b) ** t;
+    const floor = 1 + (terrain.hasSea ? 0 : Math.min(0, terrain.lowest)), height = (r) => Math.max(r - floor, 1e-4);
+    const r = floor + height(a) ** (1 - t) * height(b) ** t;
     const way = (p, q) => { const v = p.map((x, i) => mix(x, q[i], t)); return length(v) > 0.05 ? normalize(v) : t < 0.5 ? p : q; };
     const forward = way(this.from.forward, to.forward);
     const up = tangent(way(this.from.up, to.up), forward);
@@ -1533,9 +1542,12 @@ const snap = (slider, value) => {
   return Math.round(n * 10) / 10;
 };
 
-/** A seed as it is used: no line breaks, no "~", at most 40 characters. */
+/**
+ * A seed as it is used: no line breaks, no "~", at most 40 characters. Two seeds that
+ * look the same are the same: accents are joined to their letters, unseen signs go.
+ */
 function cleanSeed(text) {
-  const tidy = String(text ?? '').replace(/[\ud800-\udfff]/gu, '').replace(/[\u0000-\u001f\u007f~]/g, ' ').replace(/\s+/g, ' ').trim();
+  const tidy = String(text ?? '').normalize('NFC').replace(/[\ud800-\udfff\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/gu, '').replace(/[\u0000-\u001f\u007f~]/g, ' ').replace(/\s+/g, ' ').trim();
   return Array.from(tidy).slice(0, 40).join('').trim();
 }
 
@@ -2543,7 +2555,7 @@ function chapman(x, h, cos) {
   const c = Math.sqrt(1.5707963 * (x + h));
   if (cos >= 0) return c / ((c - 1) * cos + 1) * Math.exp(-h);
   // Looking down: the whole ray through the lowest point, less the part behind the start.
-  const low = Math.sqrt(1 - cos * cos) * (x + h);
+  const low = Math.sqrt(Math.max(1e-6, 1 - cos * cos)) * (x + h);
   return 2 * Math.sqrt(1.5707963 * low) * Math.exp(Math.min(x - low, 60)) - c / ((c - 1) * -cos + 1) * Math.exp(-h);
 }
 
@@ -2557,7 +2569,7 @@ float chapman(float x, float h, float c) {
   float s = sqrt(1.5707963 * (x + h));
   float up = s / ((s - 1.0) * abs(c) + 1.0) * exp(-h);
   if (c >= 0.0) return up;
-  float low = sqrt(max(0.0, 1.0 - c * c)) * (x + h);
+  float low = sqrt(max(1e-6, 1.0 - c * c)) * (x + h); // Never nothing: straight down, too, the planet is in the way.
   return 2.0 * sqrt(1.5707963 * low) * exp(min(x - low, 60.0)) - up;
 }
 // The share of sunlight that reaches a point. It is zero in the shadow of the planet.
@@ -2695,6 +2707,7 @@ function createNoiseTexture(gl) {
 /** Reads the block at a frequency. `middle` is the eye times the frequency, kept small by the program, so that nothing jitters close to the ground. */
 const NOISE = `
 uniform highp sampler3D uNoise;
+const float NOISE_TEXELS = ${(NOISE_SIZE / NOISE_PERIOD).toFixed(1)}; // Points of the block to one wave.
 vec4 noiseAt(vec3 p) { return texture(uNoise, p / ${NOISE_PERIOD.toFixed(1)}); }
 vec4 noiseAt(vec3 p, float lod) { return textureLod(uNoise, p / ${NOISE_PERIOD.toFixed(1)}, lod); }
 `;
@@ -2930,9 +2943,12 @@ void main() {
   if (uLights > 0.0 && km > 0.0) {
     float dark = smoothstep(0.05, -0.12, high);
     float live = smoothstep(0.3, 0.45, climate.x) * smoothstep(0.05, 0.4, green) * (1.0 - snow) * (1.0 - bare) * (0.7 + 0.35 * exp(-km * 3.0));
-    float region = smoothstep(0.62 - uLights * 0.75, 1.0 - uLights * 0.45, live * 0.55 + g0.w * 0.35 + g1.w * 0.55);
-    float dotsOfLight = smoothstep(0.05, 0.6, g2.w + 0.25) * 0.5 + pow(max(g3.w, 0.0), 2.0) * 2.0 * smoothstep(0.5, 0.05, away) + pow(max(g4.w, 0.0), 2.0) * 5.0 * smoothstep(0.05, 0.005, away);
-    light += vec3(1.0, 0.62, 0.28) * dark * region * dotsOfLight * 1.3;
+    float region = smoothstep(0.62 - uLights * 0.6, 1.0 - uLights * 0.4, live * 0.55 + g0.w * 0.35 + g1.w * 0.55);
+    // From space a town is a glow. Closer by it falls apart into main roads, then streets, then single lamps.
+    float roads = 1.0 - smoothstep(0.02, 0.09, abs(g2.w)), streets = 1.0 - smoothstep(0.03, 0.1, abs(g3.w)), lamps = 3.0 * smoothstep(0.12, 0.4, g4.w);
+    float net = mix(0.24 + 0.4 * g2.w + 0.3 * g1.w, 0.012 + 0.9 * roads, smoothstep(0.5, 0.1, away));
+    net = mix(net, 0.001 + max(0.5 * roads, 0.3 * streets) * mix(1.0, lamps, smoothstep(0.014, 0.005, away)), smoothstep(0.07, 0.02, away));
+    light += vec3(1.0, 0.62, 0.28) * dark * region * max(net, 0.0) * 1.3;
   }
   // On lava planets the low ground is cracked open.
   if (uLava > 0.0) {
@@ -3014,7 +3030,7 @@ vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
 
   // The sun in the water: many small mirrors, spread by the waves.
   float a = 0.0035 + rough * 2.0;
-  vec3 h = normalize(uSun - d);
+  vec3 h = normalize(uSun - d + n * 1e-4); // Never nothing.
   float nh = max(dot(n, h), 0.0), k = nh * nh * (a - 1.0) + 1.0;
   float spot = min(a / (PI * k * k), 60.0) * (0.02 + 0.98 * pow(1.0 - max(dot(h, uSun), 0.0), 5.0)) * 0.25 / max(facing, 0.15);
   vec3 r = reflect(d, n);
@@ -3025,13 +3041,18 @@ vec3 water(vec3 d, float far, float depth, vec3 floorLight) {
 const float ICE = ${ICE.toFixed(1)};
 const vec3 CRUST = vec3(${CRUST.map((f) => f.toFixed(1)).join(', ')});
 
+// Which copy of the noise block suits a pixel of this size on the ground.
+float lodOf(float pixel, float frequency) { return log2(max(pixel * frequency * NOISE_TEXELS, 1e-6)); }
+
 // Red-hot rock with dark plates of crust adrift on it.
 vec3 molten(vec3 d, float far) {
   vec3 p = normalize(uEye + d * far);
+  // How coarse to read the noise. Left to itself the graphics card would guess wrong along the shores.
+  float pixel = 2.0 * far * uLens.y / float(textureSize(uScene, 0).y) / sqrt(max(-dot(d, p), 0.05));
   float w = 0.0, a = 0.55;
-  vec3 bend = noiseAt(uCrust[0] + d * far * CRUST.x + uTime * 0.01).xyz * 0.25;
+  vec3 bend = noiseAt(uCrust[0] + d * far * CRUST.x + uTime * 0.01, lodOf(pixel, CRUST.x)).xyz * 0.25;
   for (int i = 0; i < 3; i++) {
-    w += a * abs(noiseAt(uCrust[i] + d * far * CRUST[i] + bend + uTime * 0.02 * float(i + 1)).w);
+    w += a * abs(noiseAt(uCrust[i] + d * far * CRUST[i] + bend + uTime * 0.02 * float(i + 1), lodOf(pixel, CRUST[i])).w);
     a *= 0.6;
   }
   float hot = pow(clamp(1.0 - w * 2.4, 0.0, 1.0), 3.0);
@@ -3065,9 +3086,10 @@ vec3 milkyWay(vec3 d) {
   float light = band * max(0.62 + 0.9 * a, 0.0) * (1.0 - 0.8 * dust * near);
   return mix(vec3(0.6, 0.74, 1.0), vec3(1.0, 0.86, 0.72), clamp(near * 0.8 + dust * 0.3, 0.0, 1.0)) * light * 0.03;
 }
-// A bright sky drowns the stars.
+vec3 gSun = vec3(0.0); // The sun itself and the glare round it, as far as nothing stands before it.
+// A bright sky drowns the stars, but not the sun.
 vec3 starsBehind(vec3 light, vec3 glow, bool open) {
-  return open ? light * exp(-70.0 * dot(glow, vec3(0.3, 0.5, 0.2))) : light;
+  return open ? light * exp(-70.0 * dot(glow, vec3(0.3, 0.5, 0.2))) + gSun : light;
 }
 
 // The clouds on the ray, and how much they hide in w.
@@ -3137,10 +3159,9 @@ void main() {
     }
   }
   if (open) {
-    // The sun itself, and the glare round it.
     float c = dot(d, uSun);
-    vec3 glare = vec3(smoothstep(0.99988, 0.99993, c) * 60.0 + 0.6 * pow(max(c, 0.0), 1800.0) + 0.05 * pow(max(c, 0.0), 90.0));
-    light += glare * (inside ? sunThrough(uEye) : vec3(1.0));
+    gSun = vec3(smoothstep(0.99988, 0.99993, c) * 60.0 + 0.6 * pow(max(c, 0.0), 1800.0) + 0.05 * pow(max(c, 0.0), 90.0));
+    if (!ringFirst) gSun *= 1.0 - ring.w;
   }
   if (!ringFirst) light = mix(light, ring.rgb, ring.w);
 
@@ -3155,6 +3176,7 @@ void main() {
       reach = layer.y < 0.0 ? -1.0 : layer.x > 0.0 ? layer.x : layer.y;
       if (reach > 0.0 && reach < to) {
         cloud = clouds(d, reach, layer.x > 0.0);
+        cloud.w *= smoothstep(0.0, 0.0006, abs(length(uEye) - 1.0 - CLOUD_HEIGHT)); // It melts away while the eye passes through it.
         if (layer.x > 0.0) cloud.w *= smoothstep(0.0, 0.16, layer.y - layer.x); // Thin where the ray only grazes the layer.
         if (!open) cloud.w *= smoothstep(0.0, 0.0015, far - reach); // No hard edge where a mountain stands in the layer.
       }
@@ -3172,7 +3194,7 @@ void main() {
     }
     // At night the air itself still glows a little.
     if (open) light += NIGHT * (1.0 - through) * (inside ? 1.0 : 0.05);
-  }
+  } else light += gSun;
   if (ringFirst) light = mix(light, ring.rgb, ring.w);
   vec3 shown = film(light);
   // The last value finds edges, and stars are none: smoothing would tear them into crosses.
@@ -3595,13 +3617,16 @@ class Sharpness {
   constructor() {
     this.level = 2;
     this.fixed = null; // A level chosen by hand.
-    this.sum = 0; this.count = 0; this.calm = 0;
+    this.sum = 0; this.count = 0; this.calm = 0; this.gaps = 0;
     this.patience = LEVELS.map(() => 2); // Good spells to wait for before trying a level again.
   }
 
   /** Takes in how long the last picture took. While the ground is being made, slow ones prove nothing. */
   saw(ms, busy) {
-    if (this.fixed !== null || ms <= 0 || ms > 250) return; // Longer gaps are the browser's own.
+    if (this.fixed !== null || ms <= 0) return;
+    // One long gap is the browser's own. Three in a row are a computer that has a hard time.
+    this.gaps = ms > 250 ? this.gaps + 1 : 0;
+    if (this.gaps === 1 || this.gaps === 2) return;
     this.sum += ms; this.count++;
     if (this.sum < 1000 || this.count < 5) return;
     const mean = this.sum / this.count;
@@ -3910,6 +3935,7 @@ function listenToKeys(window, { hold, press, busy = () => false }) {
     } else if (!event.repeat && press(event.key.toLowerCase())) event.preventDefault();
   });
   window.addEventListener('keyup', (event) => {
+    if (event.key === 'Meta') { free(); return; } // Of keys let go while Cmd is down, a Mac tells nothing.
     if (event.key === 'Shift') fast = false;
     else if (!down.delete(event.code)) return;
     tell();
@@ -4029,8 +4055,9 @@ function startPanel({ window, app, first }) {
   for (const group of GROUPS) {
     const list = SLIDERS.filter((s) => s.group === group).map((slider) => {
       const input = make('input', { type: 'range', id: `slider-${slider.id}`, min: slider.min, max: slider.max, step: slider.step });
-      const output = make('output', { htmlFor: input.id }), undo = make('button', { type: 'button', textContent: '\u21ba', title: `Put ${slider.label.toLowerCase()} back`, 'aria-label': `Put ${slider.label.toLowerCase()} back` });
+      const output = make('span', { className: 'value' }), undo = make('button', { type: 'button', textContent: '\u21ba', title: `Put ${slider.label.toLowerCase()} back`, 'aria-label': `Put ${slider.label.toLowerCase()} back` });
       input.addEventListener('input', () => show({ ...settings, [slider.id]: Number(input.value) }, slider.id));
+      input.addEventListener('change', () => { lastChange = null; }); // Let go: the next drag is a step of its own.
       undo.addEventListener('click', () => { show({ ...settings, [slider.id]: own()[slider.id] }); input.focus(); });
       const row = make('div', { className: 'slider' }, make('label', { htmlFor: input.id, textContent: slider.label }), output, undo, input);
       if (slider.hint) { row.append(make('small', { id: `${input.id}-hint`, textContent: slider.hint })); input.setAttribute('aria-describedby', `${input.id}-hint`); }
@@ -4137,10 +4164,9 @@ function startPanel({ window, app, first }) {
   const hold = () => { app.hold = { ...byKeys }; for (const k of ['forward', 'right', 'up']) if (byStick[k]) app.hold[k] = byStick[k]; };
   const stick = listenToStick({ stick: at('stick'), rise: at('rise'), sink: at('sink') }, (moves) => { byStick = moves; hold(); });
   app.onMode = mode;
-  for (const button of at('modes').children) button.addEventListener('click', (event) => {
-    if (event.detail > 0) button.blur(); // After a mouse click the space bar is for rising again.
-    app.go(button.dataset.mode);
-  });
+  for (const button of at('modes').children) button.addEventListener('click', () => app.go(button.dataset.mode));
+  // After a mouse click the space bar is for rising again, and does not press the button once more.
+  document.addEventListener('click', (event) => { if (event.detail > 0) event.target.closest?.('button, summary')?.blur(); });
 
   function play(on = !app.running) {
     app.running = on;
@@ -4177,12 +4203,12 @@ function startPanel({ window, app, first }) {
   const isOpen = () => !document.body.classList.contains('closed');
   panel(!narrow());
   at('toggle-panel').addEventListener('click', () => panel(!isOpen()));
-  function bare(on) {
+  function bare(on, byButton = false) {
     document.body.classList.toggle('bare', on);
     at('show-all').hidden = !on;
-    if (on) at('show-all').focus({ preventScroll: true });
+    if (on && byButton) at('show-all').focus({ preventScroll: true });
   }
-  at('hide-all').addEventListener('click', () => bare(true));
+  at('hide-all').addEventListener('click', (event) => bare(true, event.detail === 0));
   at('show-all').addEventListener('click', () => bare(false));
 
   const guide = at('guide');
